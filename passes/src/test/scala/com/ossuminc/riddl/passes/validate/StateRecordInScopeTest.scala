@@ -43,8 +43,9 @@ class StateRecordInScopeTest extends AbstractValidatingTest {
     s"""domain D is {
        |  context C is {
        |    command Go is { g: String(1,9) }
-       |    record SeatedData is { base: String(1,9) }
-       |    record ConfirmedData is { base: String(1,9) }
+       |    record Inner is { v: String(1,9) }
+       |    record SeatedData is { base: String(1,9)  inner: C.Inner }
+       |    record ConfirmedData is { base: String(1,9)  inner: C.Inner }
        |    entity Table is {
        |      state Seated of record C.SeatedData is {${if handlerIn == "Seated" then handler(read) else " ??? "}}
        |      state Confirmed of record C.ConfirmedData is {${if handlerIn == "Confirmed" then handler(read) else " ??? "}}
@@ -85,6 +86,40 @@ class StateRecordInScopeTest extends AbstractValidatingTest {
       // The handler moved into `Seated`, so reading SeatedData is now correct — the rule is about
       // the state on THIS path, not about which record a name happens to be.
       val msgs = messagesFor(model("SeatedData.base", handlerIn = "Seated"), td)
+      withClue(msgs.map(_.message).mkString("\n")) { errs(msgs) mustBe empty }
+    }
+
+    /** riddl-models, 2026-11-24: the rule compared the LAST segment's owner with the state records,
+      * so a read that descends into a record-typed field (`SeatedData.inner.v`, whose last segment
+      * is a field of `Inner`) was never compared at all.
+      */
+    "be an Error when it reads a NESTED field of another state's record" in { (td: TestData) =>
+      val msgs = messagesFor(model("SeatedData.inner.v"), td)
+      withClue(msgs.map(_.message).mkString("\n")) {
+        val hit = errs(msgs)
+        hit must not be empty
+        hit.head.message must include("SeatedData")
+      }
+    }
+
+    "be an Error when it reads a nested field through another STATE's name" in { (td: TestData) =>
+      val msgs = messagesFor(model("Table.Seated.inner.v"), td)
+      withClue(msgs.map(_.message).mkString("\n")) {
+        val hit = errs(msgs)
+        hit must not be empty
+        hit.head.message must include("Seated")
+      }
+    }
+
+    "draw nothing for a nested read of the record IN SCOPE" in { (td: TestData) =>
+      // Both records hold the SAME `Inner.v` definition, so the owner of the last segment cannot
+      // say which record was read; the path's anchor does.
+      val msgs = messagesFor(model("ConfirmedData.inner.v"), td)
+      withClue(msgs.map(_.message).mkString("\n")) { errs(msgs) mustBe empty }
+    }
+
+    "draw nothing for a nested read through the state IN SCOPE" in { (td: TestData) =>
+      val msgs = messagesFor(model("Table.Confirmed.inner.v"), td)
       withClue(msgs.map(_.message).mkString("\n")) { errs(msgs) mustBe empty }
     }
 
@@ -131,6 +166,35 @@ class StateRecordInScopeTest extends AbstractValidatingTest {
           hit must not be empty
           hit.head.message must include("ItemData")
           hit.head.message must include("Live")
+        }
+    }
+
+    "be an Error when an entity-level clause reads a NESTED field of that record" in {
+      (td: TestData) =>
+        val src =
+          """domain D is {
+            |  context C is {
+            |    event Created is { name: String(1,9) }
+            |    record Inner is { v: String(1,9) }
+            |    record ItemData is { recipe: String(1,9)  inner: C.Inner }
+            |    record OtherData is { x: String(1,9) }
+            |    entity Item is {
+            |      state Live of record C.ItemData is { ??? }
+            |      state Gone of record C.OtherData is { ??? }
+            |      handler H is {
+            |        on event C.Created is {
+            |          morph entity C.Item to state Item.Live with record C.ItemData(recipe = ItemData.inner.v, inner = record C.Inner(v = Created.name))
+            |        }
+            |      }
+            |    }
+            |  }
+            |}
+            |""".stripMargin
+        val msgs = messagesFor(src, td)
+        withClue(msgs.map(_.message).mkString("\n")) {
+          val hit = msgs.filter(m => m.isError && m.message.contains("holds nothing yet"))
+          hit must not be empty
+          hit.head.message must include("ItemData")
         }
     }
 

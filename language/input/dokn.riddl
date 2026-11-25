@@ -234,7 +234,7 @@ domain dokn is {
               on event Location.TicketReportedAtLocation { ??? }
               on event Location.NotesForLocationModified { ??? }
               on event Location.LocationAddressReceived {
-                set field LocationBase.address to "field Location.LocationAddressReceived.newAddress"
+                set field LocationBase.address to prompt("field Location.LocationAddressReceived.newAddress")
               }
               on query Location.getLocationDetails {
                 reply result Location.LocationDetails

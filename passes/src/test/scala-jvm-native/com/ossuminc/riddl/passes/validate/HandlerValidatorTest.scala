@@ -27,7 +27,7 @@ class HandlerValidatorTest extends AbstractValidatingTest {
           |  state HamburgerState of record StateFields
           |  handler foo is {
           |    on command EntityCommand {
-          |      set field HamburgerState.field1 to "345"
+          |      set field HamburgerState.field1 to 345
           |    }
           |    on event EntityEvent {
           |      set field HamburgerState.field2 to "678"
@@ -72,7 +72,7 @@ class HandlerValidatorTest extends AbstractValidatingTest {
           |   state HamburgerState of record Hamburger.StateFields
           |   handler foo is {
           |    on event EntityContext.Incoming {
-          |     set field HamburgerState.field1 to "678"
+          |     set field HamburgerState.field1 to 678
           |    }
           |   }
           |  }

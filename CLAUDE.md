@@ -1456,7 +1456,11 @@ resolution and type-checking — in `checkStatementScopes`.
 
 - **Statement scope: `set` and `get from state` need something that OWNS state**
   (Reid, 2026-08-12). `set` is legal only in an **Entity** (owns its `State`) or
-  a **Projector** (owns the read-model record its folds build — A70 REQUIRES it).
+  inside a Projector's **`correlation`** (its fold builds the partial — A70 REQUIRES
+  it). **Narrowed 2026-11-24** (Reid, from synapify's report): CM §1310 gives a
+  projector no state but its checkpoint and its correlations' partials, so a `set`
+  in a projector's own handler is an Error too — the read model lives in the
+  Repository. The earlier "owns the read-model record" reading is retired.
   An Error in a Context (§3.5: state lives in contained
   entities/repositories/projectors, "never in the Context itself"), a Saga (§9.5:
   housekeeping with "no domain-specific value"), a Repository, an Adaptor and the

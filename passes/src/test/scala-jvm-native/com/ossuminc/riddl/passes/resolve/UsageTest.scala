@@ -35,7 +35,7 @@ class UsageTest extends ParsingTest {
           |      state S of record E.SFields
           |      handler H is {
           |        on command C.DoIt from di: context C{
-          |          set field S.f2 to "field di.f1"
+          |          set field S.f2 to prompt("field di.f1")
           |        }
           |      }
           |    }

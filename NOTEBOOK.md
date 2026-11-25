@@ -76,6 +76,30 @@ Empty; the three riddl-models tasks of 2026-11-19 are in `task/done/` with Resul
 
 **Run `/ossuminc-skills:check-tasks` in the new session** — triage is the driver's call.
 
+## 2026-11-24 — nested state reads, prose values, and a projector's `set`
+
+Two tasks: riddl-models (state-record-out-of-scope missed nested paths) and synapify
+(reactive-bbq's SalesReport projector `set`s fields and `let`s a record from a string).
+
+Reid ruled:
+- **Nested reads:** fix them. `readsThroughRecord`/`fieldAlong` now find the record where the
+  path STARTS (`ActiveCartData.summary.itemCount`, `Cart.ActiveState.summary…`), not at the last
+  field. The creation-read rule ("holds nothing yet") had the same flaw and shares the helper.
+- **A string literal for a record/number/Boolean** in `let`/`set`/`append`/`remove` is
+  `value-type-mismatch` (`refuseStringFor`), suggesting `prompt("…")`. NOT in the shared
+  `checkStringLiteralConformance`: call/create arguments already refuse it by assignability, so
+  putting it there double-reported. A `set` of an INLINE-typed field had no named type and
+  reached no literal check at all; it does now, which also brought the ISO-8601 rule there.
+- **`set` in a Projector is legal only inside a `correlation`** (CM §1310: a projector's state
+  is its checkpoint and its correlations' partials, nothing else). Retires the 2026-08-12
+  "owns the read-model record" reading.
+
+Corpus (191 entry points vs 2.8.6, nothing else moved): 13 `state-set-not-allowed`, 13
+`value-type-mismatch`, 1 ISO-8601, in 4 models, all prose-for-value or projector writes. Those
+4 are now in `RiddlModelsRoundTripTest.pendingModels` (Reid, option A), and riddl-models has
+`task/2026-11-24-projector-sets-and-prose-values.md` listing every site. Five riddl fixtures had
+the same mistake and were fixed (`dokn.riddl` included; TatSu still ✓).
+
 ## 2026-11-23 (evening) — an optional operand of ordering or arithmetic; [1.34]
 
 From synapify's DineIn run: at reactive-bbq `InventoryItem.riddl:555` a `<=` compares against a

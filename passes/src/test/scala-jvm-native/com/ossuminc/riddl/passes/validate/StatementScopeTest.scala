@@ -104,7 +104,7 @@ class StatementScopeTest extends AbstractValidatingTest {
           |    command Deposit is { amount: Natural }
           |    entity Own is {
           |      state PS of record Acct is {
-          |        handler H is { on command Deposit is { set field Acct.balance to "increased" } }
+          |        handler H is { on command Deposit is { set field Acct.balance to 1 } }
           |      }
           |    }
           |  }
@@ -134,6 +134,55 @@ class StatementScopeTest extends AbstractValidatingTest {
           |}
           |""".stripMargin
       errorsFor(src, "set-in-correlation-fold") must be("")
+    }
+
+    /** synapify, 2026-11-24, ruled by Reid the same day: a projector's own state is its checkpoint
+      * and, where it declares correlations, their in-flight partials -- "nothing else" (CM §1310).
+      * The read model lives in the REPOSITORY. So a `set` outside a correlation has nothing to
+      * write, exactly as in a context. reactive-bbq's SalesReport was the case found.
+      */
+    "reject a 'set' in a projector handler outside any correlation" in { (td: TestData) =>
+      val src =
+        """domain D is {
+          |  context C is {
+          |    event Paid is { amount: Number }
+          |    repository Store is { ??? }
+          |    projector V is {
+          |      updates repository Store
+          |      record Entry is { total: Number }
+          |      inlet i is event Paid
+          |      handler H is {
+          |        on p: event Paid is { set field Entry.total to Entry.total + p.amount }
+          |      }
+          |    }
+          |  }
+          |}
+          |""".stripMargin
+      val errors = errorsFor(src, "set-in-projector-handler")
+      errors must include("'set' is not allowed in Projector 'V'")
+      errors must include("correlation")
+    }
+
+    "reject 'append' in a projector handler outside any correlation" in { (td: TestData) =>
+      // `append`/`remove` are `set`'s siblings and share its scope rule.
+      val src =
+        """domain D is {
+          |  context C is {
+          |    event Paid is { amount: Number }
+          |    repository Store is { ??? }
+          |    projector V is {
+          |      updates repository Store
+          |      record Entry is { amounts: Number* }
+          |      inlet i is event Paid
+          |      handler H is {
+          |        on p: event Paid is { append p.amount to field Entry.amounts }
+          |      }
+          |    }
+          |  }
+          |}
+          |""".stripMargin
+      errorsFor(src, "append-in-projector-handler") must include(
+        "'append' is not allowed in Projector 'V'")
     }
   }
 

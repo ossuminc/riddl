@@ -2863,8 +2863,10 @@ case class ValidationPass(
 
   /** A statement that WRITES state is legal only where the container owns state (Reid, 2026-08-12).
     *
-    * An [[AST.Entity]] owns its [[AST.State]]; a [[AST.Projector]] owns the read-model record its
-    * folds build, and A70's correlations REQUIRE `set` there. Everything else owns nothing:
+    * An [[AST.Entity]] owns its [[AST.State]]; a [[AST.Projector]] owns only its correlations'
+    * in-flight partials, and A70's folds REQUIRE `set` there -- so a projector admits a write ONLY
+    * inside a `correlation` (Reid, 2026-11-24, narrowing the earlier "owns the read-model record"
+    * reading to CM §1310). Everything else owns nothing:
     * Computational Model §3.5 puts a Context's state in its contained entities, repositories and
     * projectors "never in the Context itself", and §9.5 says a saga's state is housekeeping with
     * "no domain-specific value".
@@ -2885,12 +2887,17 @@ case class ValidationPass(
     */
   private def checkWriteScope(keyword: String, loc: At, parents: Parents): Unit =
     enclosingWriteScope(parents) match
-      case Some(_: Entity) | Some(_: Projector) => () // owns the data being written
+      case Some(_: Entity) => () // owns the data being written
+      // A projector's own state is its checkpoint and its correlations' in-flight partials,
+      // "nothing else" (CM §1310; Reid, 2026-11-24). The read model lives in the repository, so
+      // only a write inside a `correlation` -- building its partial -- has anything to land in.
+      case Some(_: Projector) if parents.exists(_.isInstanceOf[Correlation]) => ()
       case Some(_: Function)                    => () // A26 already rejected it at the keyword
       case Some(owner) =>
         messages.addError(
           loc,
-          s"'$keyword' is not allowed in ${owner.identify}, which owns no state to write",
+          s"'$keyword' is not allowed in ${owner.identify}, which owns no state to write" +
+            (if owner.isInstanceOf[Projector] then " outside a correlation" else ""),
           suggestion = owner match
             case _: Saga =>
               "A saga coordinates by sending commands; 'tell' the command to the entity that owns " +
@@ -2898,6 +2905,10 @@ case class ValidationPass(
             case _: Context =>
               "State lives in a context's entities, repositories and projectors, never in the " +
                 s"context itself; move the '$keyword' into the entity's handler."
+            case _: Projector =>
+              s"A projector owns no state outside its correlations: its read model lives in the " +
+                s"repository it updates. 'tell' that repository the command that changes it, or " +
+                s"move the '$keyword' into a correlation's fold if it builds a partial."
             case _: Repository =>
               "A repository's on-clause describes persistence — a 'do' statement standing in for " +
                 s"the storage operation is the modelling, and needs no '$keyword'."
@@ -4793,6 +4804,27 @@ case class ValidationPass(
     }
   end checkStringLiteralConformance
 
+  /** synapify, 2026-11-24: no record, number or Boolean admits a string, and prose standing in for
+    * a value is `prompt("…")`. Limited, like `refuseNumberFor`, to shapes that UNAMBIGUOUSLY take no
+    * string; anything with a plausible string literal form is left to its own rules.
+    *
+    * Called ONLY from `let` and `set`, the two positions that had no check. Call and create
+    * arguments, constructor fields and the rest already refuse a string through assignability, and
+    * calling this from `checkStringLiteralConformance`'s other callers double-reported them.
+    */
+  private def refuseStringFor(ls: LiteralString, expected: TypeExpression): Unit =
+    underlyingTypeExpr(expected) match
+      case _: (AggregateTypeExpression | NumericType) =>
+        messages.addError(
+          ls.loc,
+          s"'${expected.format}' is expected, but \"${ls.s}\" is a string",
+          suggestion = s"Supply a value of type '${expected.format}'; if the text describes how " +
+            s"the value is made, write it as 'prompt(\"${ls.s}\")'.",
+          ruleId = Some(RuleId.ValueTypeMismatch)
+        )
+      case _ => ()
+  end refuseStringFor
+
   private val IsoDatePart = "[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])"
   private val IsoDate: scala.util.matching.Regex = IsoDatePart.r
   private val IsoDateTime: scala.util.matching.Regex =
@@ -5420,7 +5452,7 @@ case class ValidationPass(
                         for
                           resolved <- valueRefDefinition(vr, clause +: (entity +: parents))
                           owner <- symbols.parentOf(resolved)
-                          if owner eq targetRecord
+                          if readsThroughRecord(vr, resolved, owner, targetState, targetRecord)
                         do
                           messages.addError(
                             vr.loc,
@@ -11920,7 +11952,7 @@ case class ValidationPass(
         resolution.refMap.definitionOf[Type](st.typ.pathId).map(st -> _)
       }
       val inScope: Option[Type] = stateRecords.collectFirst { case (st, t) if st eq state => t }
-      stateRecords.find { case (_, t) => t eq owner } match
+      stateRecords.find { case (st, t) => readsThroughRecord(vr, resolved, owner, st, t) } match
         case Some((otherState, otherRecord)) if !inScope.exists(_ eq otherRecord) =>
           messages.addError(
             vr.loc,
@@ -11933,6 +11965,40 @@ case class ValidationPass(
           )
         case _ => ()
   end checkStateRecordInScope
+
+  /** Does `vr` read a field of `record`, the record typing `state`? (riddl-models, 2026-11-24)
+    *
+    * The owner of the path's LAST segment answers only for a DIRECT field. A path that descends
+    * into a record-typed field (`Cart.ActiveState.summary.itemCount`) ends in a field of the
+    * NESTED record, so comparing that owner with the state records never matched and the read
+    * passed silently. The nested case is decided by the path's ANCHOR instead: a segment naming the
+    * record or its state, followed by a walk of the record's fields that arrives at the SAME
+    * definition the resolver found. The anchor is what says which record was read -- two state
+    * records can share a nested type, and then the last field is one definition reachable from
+    * both.
+    */
+  private def readsThroughRecord(
+    vr: ValueRef,
+    resolved: Definition,
+    owner: Definition,
+    state: State,
+    record: Type
+  ): Boolean =
+    (owner eq record) || {
+      val names = vr.path.value
+      names.indices.exists { i =>
+        i + 1 < names.size &&
+        (names(i) == record.id.value || names(i) == state.id.value) &&
+        fieldAlong(record.typEx, names.drop(i + 1)).exists(_ eq resolved)
+      }
+    }
+
+  /** Walk `names` through the aggregate fields of `te`, following aliases; the field reached. */
+  private def fieldAlong(te: TypeExpression, names: Seq[String]): Option[Field] =
+    names match
+      case Seq()     => None
+      case Seq(n)    => aggregateFieldsOf(te).find(_.id.value == n)
+      case n +: rest => aggregateFieldsOf(te).find(_.id.value == n).flatMap(f => fieldAlong(f.typeEx, rest))
 
   private def valueRefDefinition(vr: ValueRef, parents: Parents): Option[Definition] =
     parents.headOption.flatMap(p => resolution.refMap.anyDefinitionOf(vr.path, p))
@@ -13289,7 +13355,9 @@ case class ValidationPass(
     // hand for a literal, so it is where the literal-only range/fraction check belongs.
     (v, expected) match
       case (nl: NumericLiteral, Some(e)) => checkNumericLiteralConformance(nl, e.typEx)
-      case (ls: LiteralString, Some(e))  => checkStringLiteralConformance(ls, e.typEx) // [1.29](b)
+      case (ls: LiteralString, Some(e)) =>
+        checkStringLiteralConformance(ls, e.typEx) // [1.29](b)
+        refuseStringFor(ls, e.typEx)
       // A BARE `empty` takes its type from the position, so this is the only place its
       // minimum-cardinality rule can be enforced. The ASCRIBED form is checked context-free in
       // `validateValue`; checking it again here would double-report, so it is skipped.
@@ -14330,7 +14398,9 @@ case class ValidationPass(
                     expectedTe =>
                       ls.expression match
                         case nl: NumericLiteral => checkNumericLiteralConformance(nl, expectedTe)
-                        case ls: LiteralString  => checkStringLiteralConformance(ls, expectedTe)
+                        case ls: LiteralString =>
+                          checkStringLiteralConformance(ls, expectedTe)
+                          refuseStringFor(ls, expectedTe)
                         case pv: PromptValue    => checkPromptAscription(pv, Some(expectedTe))
                         case ev: EmptyValue =>
                           checkEmptyFits(ev, expectedTe, s"'let ${ls.identifier.value}'",
@@ -14392,6 +14462,13 @@ case class ValidationPass(
             case (ev: EmptyValue, fr: FieldRef) if expected.isEmpty =>
               resolution.refMap.definitionOf[Field](fr.pathId).foreach { f =>
                 checkEmptyFits(ev, f.typeEx, f.identify, RuleId.EmptyNotAllowed)
+              }
+            // Same gap for a string literal (synapify, 2026-11-24): `total: Number` names no
+            // Type, so `set field total to "12"` was never judged.
+            case (lit: LiteralString, fr: FieldRef) if expected.isEmpty =>
+              resolution.refMap.definitionOf[Field](fr.pathId).foreach { f =>
+                checkStringLiteralConformance(lit, f.typeEx)
+                refuseStringFor(lit, f.typeEx)
               }
             case _ => ()
         case ls: LogStatement =>

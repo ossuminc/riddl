@@ -60,7 +60,7 @@ class InvariantConditionValueWalkTest extends AbstractValidatingTest {
           |        handler dhr is {
           |          on command Reopen {
           |            when invariant NonNegative then {
-          |              set field Order.ClosedState.total to "1"
+          |              set field Order.ClosedState.total to 1
           |            } end
           |          }
           |        }
@@ -92,7 +92,7 @@ class InvariantConditionValueWalkTest extends AbstractValidatingTest {
           |        handler dhr is {
           |          on command Reopen {
           |            when invariant NonNegative with get from state Peer.PS then {
-          |              set field Data.total to "1"
+          |              set field Data.total to 1
           |            } end
           |          }
           |        }

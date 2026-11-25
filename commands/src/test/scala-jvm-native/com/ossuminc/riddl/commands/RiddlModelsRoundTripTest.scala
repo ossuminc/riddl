@@ -79,9 +79,18 @@ class RiddlModelsRoundTripTest extends AnyWordSpec with Matchers with BeforeAndA
     "--show-usage-warnings=false"
   )
 
-  // Models that redefine built-in type names (UserId, Location,
-  // Currency). Remove after fixing in riddl-models.
-  private val pendingModels: Set[String] = Set.empty
+  // Models carrying Errors that a riddl rule change exposed and riddl-models has not yet fixed.
+  // Each entry names the riddl-models task that owns the fix; remove it once that lands.
+  //
+  // 2026-11-24 (Reid, option A): a 'set' in a projector outside a correlation is
+  // state-set-not-allowed, and a string literal for a record/number is value-type-mismatch.
+  // riddl-models task: 2026-11-24-projector-sets-and-prose-values.md
+  private val pendingModels: Set[String] = Set(
+    "hospitality/food-service/reactive-bbq",
+    "patterns/entity/event-sourced",
+    "patterns/entity/aggregate-root",
+    "entertainment/sports/team-management"
+  )
 
   "BAST round-trip" should {
     val confFiles = discoverModels(riddlModelsDir)
