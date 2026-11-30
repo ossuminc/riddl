@@ -12225,6 +12225,73 @@ case class ValidationPass(
       case _ => ZeroOrMore(cm.loc, u)
   end collectionMapResultType
 
+  /** 2026-11-25: whether `te` is a collection `appending`/`removing` can edit -- any collection
+    * [[isCollectionType]] admits, read through names, except a `Mapping`, which has no single
+    * element type and is read with 'at' instead.
+    */
+  private def isEditableCollection(te: TypeExpression): Boolean =
+    isCollectionType(te) && !isMappingType(te)
+
+  private def isMappingType(te: TypeExpression): Boolean =
+    aliasFreeTypeExpr(te).isInstanceOf[Mapping]
+
+  /** 2026-11-25: the type of `appending x to xs`, given `xs`'s type. Read through names: the
+    * minimum becomes at least one and a bounded maximum grows by one, so `T*` and `T+` give `T+`
+    * and `T{n,m}` gives `T{max(n,1),m+1}`. Anything else (a sequence, a set, ...) is `source` as
+    * given, so a name is kept.
+    */
+  private def appendedResultType(source: TypeExpression): TypeExpression =
+    aliasFreeTypeExpr(source) match
+      case z: ZeroOrMore => OneOrMore(z.loc, z.typeExp)
+      case o: OneOrMore  => OneOrMore(o.loc, o.typeExp)
+      case sr: SpecificRange =>
+        SpecificRange(
+          sr.loc,
+          sr.typeExp,
+          math.max(sr.min, 1L),
+          if sr.max == Long.MaxValue then sr.max else sr.max + 1
+        )
+      case _ => source
+
+  /** 2026-11-25: the type of `removing ... from xs`, either form, given `xs`'s type. Read through
+    * names: the minimum drops to zero, since every match is removed, and the maximum is unchanged.
+    * So `T*` and `T+` give `T*` and `T{n,m}` gives `T{0,m}`. Anything else is `source` as given.
+    */
+  private def removedResultType(source: TypeExpression): TypeExpression =
+    aliasFreeTypeExpr(source) match
+      case z: ZeroOrMore     => ZeroOrMore(z.loc, z.typeExp)
+      case o: OneOrMore      => ZeroOrMore(o.loc, o.typeExp)
+      case sr: SpecificRange => SpecificRange(sr.loc, sr.typeExp, 0L, sr.max)
+      case _                 => source
+
+  /** 2026-11-25: validate the SOURCE of `appending`/`removing` and answer its element type. A
+    * `Mapping` is reported here, once, because [[validateOverCollection]] counts it a collection;
+    * everything else is that helper's, which reports a non-collection (including a `T?`).
+    */
+  private def validateEditedCollection(
+    collection: Value,
+    keyword: String,
+    verb: String,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Option[TypeExpression] =
+    valueTypeExpr(collection, parents, lets, elements) match
+      case Some(te) if isMappingType(te) =>
+        validateValue(collection, parents, lets, elements)
+        messages.addError(
+          collection.loc,
+          s"$keyword needs a collection but '${collection.format}' is a mapping '${te.format}', " +
+            s"which cannot be $verb; a mapping is read with 'at'",
+          suggestion = "Name a field or value whose type is 'T*', 'T+', 'T{n,m}' or another " +
+            "collection of single elements.",
+          ruleId = Some(RuleId.NotACollection)
+        )
+        None
+      case _ =>
+        validateOverCollection(collection, None, None, keyword, parents, lets, elements)
+  end validateEditedCollection
+
   /** BACKLOG [1.27]: the element scope a `sum … as e by <expr>` projection sees -- the same
     * `elements` map a `foreach` element uses. An element of an untypable collection is bound to
     * `Anything`, so the projection is not blamed for the collection's own unresolved reference.
@@ -12532,6 +12599,18 @@ case class ValidationPass(
           .map(optionalIfChained(_, chained = true))
       case cf: CollectionFilter => valueTypeExpr(cf.collection, parents, lets, elements)
       case cm: CollectionMap    => collectionMapResultType(cm, parents, lets, elements)
+      // 2026-11-25: a new collection of the source's element type, its cardinality adjusted. An
+      // untypable source, or one that is not a collection that can be appended to or removed from,
+      // gives no type: `validateValue` reports the source, and typing the form as the source would
+      // only repeat that report at whatever position the form fills.
+      case av: AppendingValue =>
+        valueTypeExpr(av.collection, parents, lets, elements)
+          .filter(isEditableCollection)
+          .map(appendedResultType)
+      case rv: RemovingValue =>
+        valueTypeExpr(rv.collection, parents, lets, elements)
+          .filter(isEditableCollection)
+          .map(removedResultType)
       case qv: QueryValue =>
         queryRecordType(qv, parents).map { t =>
           // The record's own TypeExpression, wrapped in the cardinality the form implies. Using
@@ -12892,13 +12971,54 @@ case class ValidationPass(
           cm.collection, Some(cm.element), cm.filter, "'each of'", parents, lets, elements
         )
         validateValue(cm.projection, parents, lets, mapScope(cm, elemType, elements))
-      // 2026-11-25: the collection value forms. Sub-values only for now; typing is a later task.
+      // 2026-11-25: the collection value forms. The source must be a collection of single
+      // elements; the element must be assignable to its element type; a key must name a field of
+      // the element record and its value be assignable to that field. The form's own type, and so
+      // what it may fill, is `valueTypeExpr`'s.
       case av: AppendingValue =>
         validateValue(av.element, parents, lets, elements)
-        validateValue(av.collection, parents, lets, elements)
+        validateEditedCollection(
+          av.collection, "'appending'", "appended to", parents, lets, elements
+        ).foreach { elemType =>
+          operandTypeExpr(av.element, parents, lets, elements).foreach { actual =>
+            checkAssignable(elemType, actual, None, parents, av.element.loc, "The element")
+          }
+        }
       case rv: RemovingValue =>
-        validateValue(rv.collection, parents, lets, elements)
         validateValue(rv.value, parents, lets, elements)
+        validateEditedCollection(
+          rv.collection, "'removing'", "removed from", parents, lets, elements
+        ).foreach { elemType =>
+          rv.key match
+            case None =>
+              operandTypeExpr(rv.value, parents, lets, elements).foreach { actual =>
+                checkAssignable(elemType, actual, None, parents, rv.value.loc, "The element")
+              }
+            case Some(k) =>
+              val fields: Option[Seq[Field]] = aliasFreeTypeExpr(elemType) match
+                case agg: AggregateTypeExpression => Some(agg.fields)
+                case _                            => None
+              fields.flatMap(_.find(_.id.value == k.value)) match
+                case Some(field) =>
+                  operandTypeExpr(rv.value, parents, lets, elements).foreach { actual =>
+                    checkAssignable(
+                      field.typeEx, actual, None, parents, rv.value.loc, s"Key '${k.value}'"
+                    )
+                  }
+                case None =>
+                  // The same shape as the `remove ... where` statement's message.
+                  messages.addError(
+                    rv.loc,
+                    s"'removing from ... where ${k.value} == ...' names a field the elements of " +
+                      s"'${rv.collection.format}' do not have" + (if fields.isEmpty then
+                        s"; its element type '${elemType.format}' is not a record" else ""),
+                    suggestion = if fields.isEmpty then
+                      "A keyed 'removing' needs a record element type with a field to match on; " +
+                        "for a scalar collection use 'removing <value> from <collection>'."
+                    else "Name one of the element record's fields as the key.",
+                    ruleId = Some(RuleId.CollectionKeyNotAField)
+                  )
+        }
       case du: DurationUnitsValue =>
         validateValue(du.duration, parents, lets, elements)
         // Silent when the operand's type cannot be determined -- reasoning from absence is the

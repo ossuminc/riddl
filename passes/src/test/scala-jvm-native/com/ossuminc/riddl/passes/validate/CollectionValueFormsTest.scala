@@ -1,0 +1,161 @@
+/*
+ * Copyright 2019-2026 Ossum Inc.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+package com.ossuminc.riddl.passes.validate
+
+import com.ossuminc.riddl.language.{Messages, RuleId}
+import com.ossuminc.riddl.language.Messages.Message
+import com.ossuminc.riddl.language.parsing.RiddlParserInput
+import com.ossuminc.riddl.passes.Riddl
+import com.ossuminc.riddl.utils.{CommonOptions, pc}
+
+import org.scalatest.TestData
+
+/** Typing the collection value forms (Reid, 2026-11-25): `appending x to xs`, `removing x from
+  * xs` and `removing from xs where k == v`.
+  *
+  * Each case yields `Done(f = <arg>)` with `f` declared `<fieldType>`, so a form's TYPE is tested
+  * by what it may fill, through the existing assignability check and the optional-for-required
+  * Advisory -- the harness `CollectionMapTest` uses. Every case asserts the model's WHOLE error
+  * list, so a fixture that failed to parse or resolve could not pass vacuously.
+  */
+class CollectionValueFormsTest extends AbstractValidatingTest {
+
+  private def messages(src: String, td: TestData): Seq[Message] =
+    var out: Seq[Message] = Seq.empty
+    pc.withOptions(CommonOptions.default) { _ =>
+      out = Riddl.parseAndValidate(RiddlParserInput(src, td), shouldFailOnError = false) match
+        case Right(result) => result.messages
+        case Left(msgs)    => msgs
+    }
+    out
+
+  private def of(msgs: Seq[Message], rule: RuleId): Seq[Message] = msgs.filter(_.ruleId.contains(rule))
+  private def errors(msgs: Seq[Message]): Seq[Message] = msgs.filter(_.kind == Messages.Error)
+  private def clue(msgs: Seq[Message]): String = msgs.map(_.format).mkString("\n")
+
+  /** In scope: `g` (the `Go` command: `r`, `sku`, `ro`) and the state `E.S`, described by the
+    * record `E.F`.
+    */
+  private def model(fieldType: String, arg: String, letLine: String = ""): String =
+    s"""domain D is { context C is {
+       |  record Receipt is { sku: String, qty: Integer } with { briefly "r" }
+       |  type Receipts is C.Receipt+ with { briefly "rs" }
+       |  command Go yields event Done is { r: C.Receipt, sku: String, ro: C.Receipt? }
+       |    with { briefly "c" }
+       |  event Done is { f: $fieldType } with { briefly "e" }
+       |  entity E is {
+       |    record F is {
+       |      rs: C.Receipt*, plus: C.Receipt+, named: C.Receipts,
+       |      m: mapping from String to C.Receipt, some: C.Receipt{,3}, few: C.Receipt{2,3}
+       |    } with { briefly "f" }
+       |    state S of record E.F
+       |    inlet I is command Go
+       |    outlet O is event Done
+       |    handler H is {
+       |      on g: command Go is {
+       |        $letLine
+       |        yield event Done(f = $arg)
+       |      }
+       |      on other is { error "x" }
+       |    }
+       |  }
+       |} }
+       |""".stripMargin
+
+  private def run(fieldType: String, arg: String, td: TestData): Seq[Message] =
+    messages(model(fieldType, arg), td)
+
+  /** No Error and no optional-for-required Advisory. */
+  private def mustBeClean(fieldType: String, arg: String, td: TestData): Unit =
+    val msgs = run(fieldType, arg, td)
+    withClue(clue(msgs)) {
+      errors(msgs) mustBe empty
+      of(msgs, RuleId.OptionalForRequired) mustBe empty
+    }
+
+  /** Exactly one Error, and it is `rule`. */
+  private def mustErrorOnce(fieldType: String, arg: String, rule: RuleId, td: TestData): Message =
+    val msgs = run(fieldType, arg, td)
+    withClue(clue(msgs)) {
+      errors(msgs).size mustBe 1
+      errors(msgs).head.ruleId mustBe Some(rule)
+    }
+    errors(msgs).head
+
+  "the collection value forms" should {
+
+    "appending to a T* fills a T+" in { (td: TestData) =>
+      mustBeClean("C.Receipt+", "(appending g.r to E.S.rs)", td)
+    }
+
+    "removing from a T+ does not fill a T+" in { (td: TestData) =>
+      val msgs = run("C.Receipt+", "(removing g.r from E.S.plus)", td)
+      withClue(clue(msgs)) {
+        errors(msgs) mustBe empty
+        of(msgs, RuleId.OptionalForRequired).size mustBe 1
+      }
+      // ...while it fills a T* silently.
+      mustBeClean("C.Receipt*", "(removing g.r from E.S.plus)", td)
+    }
+
+    "the keyed removing types its key" in { (td: TestData) =>
+      val m = mustErrorOnce(
+        "C.Receipt*", "(removing from E.S.rs where sku == 3)", RuleId.ValueTypeMismatch, td
+      )
+      m.message must include("sku")
+      mustBeClean("C.Receipt*", "(removing from E.S.rs where sku == g.sku)", td)
+    }
+
+    "an unknown key is reported" in { (td: TestData) =>
+      mustErrorOnce(
+        "C.Receipt*", "(removing from E.S.rs where nope == \"x\")", RuleId.CollectionKeyNotAField, td
+      )
+    }
+
+    "a wrong element type is reported" in { (td: TestData) =>
+      mustErrorOnce("C.Receipt*", "(appending g.sku to E.S.rs)", RuleId.ValueTypeMismatch, td)
+      mustErrorOnce("C.Receipt*", "(removing g.sku from E.S.rs)", RuleId.ValueTypeMismatch, td)
+    }
+
+    "a non-collection or optional source is reported" in { (td: TestData) =>
+      mustErrorOnce("C.Receipt+", "(appending g.r to g.r)", RuleId.NotACollection, td)
+      mustErrorOnce("C.Receipt+", "(appending g.r to g.ro)", RuleId.NotACollection, td)
+      mustErrorOnce("C.Receipt*", "(removing g.r from g.ro)", RuleId.NotACollection, td)
+    }
+
+    "a mapping source is reported" in { (td: TestData) =>
+      val m = mustErrorOnce("C.Receipt+", "(appending g.r to E.S.m)", RuleId.NotACollection, td)
+      m.message must include("appended to")
+      m.message must include("a mapping is read with 'at'")
+      val r = mustErrorOnce(
+        "C.Receipt*", "(removing from E.S.m where sku == g.sku)", RuleId.NotACollection, td
+      )
+      r.message must include("removed from")
+    }
+
+    "an aliased source reads through the name" in { (td: TestData) =>
+      mustBeClean("C.Receipt+", "(appending g.r to E.S.named)", td)
+      // Removing from a `Receipts` (a `Receipt+`) may leave it empty.
+      val msgs = run("C.Receipt+", "(removing g.r from E.S.named)", td)
+      withClue(clue(msgs)) {
+        errors(msgs) mustBe empty
+        of(msgs, RuleId.OptionalForRequired).size mustBe 1
+      }
+    }
+
+    "a range source adjusts its minimum" in { (td: TestData) =>
+      // `{,3}` appended is `{1,4}`, which fills a T+ without the Advisory ...
+      mustBeClean("C.Receipt+", "(appending g.r to E.S.some)", td)
+      // ... and `{2,3}` removed from is `{,3}`, which may be empty.
+      val msgs = run("C.Receipt+", "(removing g.r from E.S.few)", td)
+      withClue(clue(msgs)) {
+        errors(msgs) mustBe empty
+        of(msgs, RuleId.OptionalForRequired).size mustBe 1
+      }
+    }
+  }
+}
