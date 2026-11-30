@@ -11200,6 +11200,42 @@ case class ValidationPass(
       )
   end checkOptionalIntoRequired
 
+  /** Reid, 2026-11-25: a single ELEMENT given where a COLLECTION is required -- `f: T+` filled by a
+    * bare `T` -- is an Error. `checkAssignable` cannot see it, because it compares
+    * `underlyingTypeExpr` of both sides and that strips cardinality, so `T` into `T+` read as `T`
+    * into `T`. The model has a spelling for "this collection with that element": `appending x to
+    * xs`.
+    *
+    * Silent for `empty` and `prompt(…)` (each judged by its own rule), for a value that is already
+    * a collection, for a `Mapping` (it has no single element type, and a pair is not written this
+    * way), and when the element type does not accept the value -- `checkAssignable` has reported
+    * that mismatch already, and one mistake gets one message.
+    */
+  private def checkElementForCollection(
+    expected: TypeExpression,
+    actual: TypeExpression,
+    value: Value,
+    loc: At,
+    what: String
+  ): Unit =
+    val applies = value match
+      case _: EmptyValue | _: PromptValue => false
+      case _                              => true
+    if applies && isCollectionType(expected) && !isCollectionType(actual) &&
+      !dealias(expected).isInstanceOf[Mapping]
+    then
+      collectionElementType(expected).foreach { elem =>
+        if underlyingTypeExpr(elem).isAssignmentCompatible(underlyingTypeExpr(actual)) then
+          messages.addError(
+            loc,
+            s"$what is a collection '${expected.format}', but '${value.format}' is a single element",
+            suggestion = s"Write 'appending ${value.format} to <collection>', or supply a value " +
+              "whose type is a collection.",
+            ruleId = Some(RuleId.ElementForCollection)
+          )
+      }
+  end checkElementForCollection
+
   /** An OPTIONAL operand of an ordering comparison or of arithmetic (Reid, 2026-11-23, from
     * synapify's DineIn run): `stock <= reorderThreshold` with the threshold `Decimal?`. The model
     * gives such an expression NO value when the operand is absent (CM §0.3 ruling 6) -- not
@@ -13703,6 +13739,7 @@ case class ValidationPass(
             valueTypeExpr(other, parents, lets, elements).foreach { actual =>
               checkAssignable(field.typeEx, actual, declaredIn, parents, other.loc, what)
               checkOptionalIntoRequired(field.typeEx, actual, other, other.loc, what)
+              checkElementForCollection(field.typeEx, actual, other, other.loc, what)
             }
         end match
       }
@@ -13982,6 +14019,7 @@ case class ValidationPass(
         do
           checkAssignable(e, a, None, parents, ps.loc, "'put' value")
           checkOptionalIntoRequired(e, a, ps.value, ps.loc, "The 'put' value")
+          checkElementForCollection(e, a, ps.value, ps.loc, "The 'put' value")
     }
   end validatePut
 
@@ -14035,6 +14073,7 @@ case class ValidationPass(
         do
           checkAssignable(e, a, None, parents, rs.loc, "'return' value")
           checkOptionalIntoRequired(e, a, rs.value, rs.loc, "The 'return' value")
+          checkElementForCollection(e, a, rs.value, rs.loc, "The 'return' value")
     }
   end validateReturn
 
@@ -14629,6 +14668,14 @@ case class ValidationPass(
                 checkStringLiteralConformance(lit, f.typeEx)
                 refuseStringFor(lit, f.typeEx)
               }
+            // A bare element into an INLINE-typed collection field (`plus: T+`). A field typed by
+            // NAME was compared by identity in `checkValueType` above, which already refuses a
+            // `T` for a `Ts`, so asking here too would report one mistake twice.
+            case (v, fr: FieldRef) if expected.isEmpty =>
+              for
+                f <- resolution.refMap.definitionOf[Field](fr.pathId)
+                a <- valueTypeExpr(v, parents, lets, elements)
+              do checkElementForCollection(f.typeEx, a, v, ss.loc, s"'set ${ss.field.format}'")
             case _ => ()
         case ls: LogStatement =>
           validateValue(ls.value, parents, lets, elements) // B7

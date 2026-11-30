@@ -173,4 +173,73 @@ class CollectionValueFormsTest extends AbstractValidatingTest {
       }
     }
   }
+
+  "a bare element where a collection is expected" should {
+
+    "be an Error as a T+ constructor argument" in { (td: TestData) =>
+      val m = mustErrorOnce("C.Receipt+", "g.r", RuleId.ElementForCollection, td)
+      m.message must include("is a single element")
+      of(run("C.Receipt+", "g.r", td), RuleId.ValueTypeMismatch) mustBe empty
+    }
+
+    "be an Error via set into an inline T+ field" in { (td: TestData) =>
+      val msgs = messages(model("C.Receipt*", "E.S.rs", "set field E.S.plus to g.r"), td)
+      withClue(clue(msgs)) {
+        of(msgs, RuleId.ElementForCollection).size mustBe 1
+        errors(msgs).size mustBe 1
+      }
+    }
+
+    "be an Error as a return value whose element type is predefined" in { (td: TestData) =>
+      // `returns` names a Type, so the identity comparison in `validateReturn` judges a NAMED
+      // element first (`Receipt` for a `Receipts` is a `stmt-return-type-mismatch`, below); the
+      // type-expression fallback -- and so this rule -- runs only when the value has no named type.
+      def fn(returns: String, value: String): String =
+        s"""domain D is { context C is {
+           |  record Receipt is { sku: String, qty: Integer } with { briefly "r" }
+           |  type Receipts is C.Receipt+ with { briefly "rs" }
+           |  type Names is String+ with { briefly "ns" }
+           |  record In is { r: C.Receipt, n: String } with { briefly "i" }
+           |  function F is {
+           |    requires record C.In
+           |    returns type $returns
+           |    return $value
+           |  } with { briefly "f" }
+           |} }
+           |""".stripMargin
+      val msgs = messages(fn("C.Names", "n"), td)
+      withClue(clue(msgs)) {
+        of(msgs, RuleId.ElementForCollection).size mustBe 1
+        errors(msgs).size mustBe 1
+      }
+      val named = messages(fn("C.Receipts", "r"), td)
+      withClue(clue(named)) {
+        errors(named).size mustBe 1
+        errors(named).head.ruleId mustBe Some(RuleId.ReturnTypeMismatch)
+      }
+    }
+
+    "not be reported for empty, a prompt, a collection or an appending" in { (td: TestData) =>
+      def none(fieldType: String, arg: String): Unit =
+        val msgs = run(fieldType, arg, td)
+        withClue(clue(msgs)) {
+          of(msgs, RuleId.ElementForCollection) mustBe empty
+          errors(msgs) mustBe empty
+        }
+      none("C.Receipt*", "empty")
+      none("C.Receipt+", "prompt(\"all receipts\")")
+      none("C.Receipt*", "E.S.rs")
+      none("C.Receipt+", "(appending g.r to E.S.rs)")
+    }
+
+    "leave a wrong element type to the mismatch rule" in { (td: TestData) =>
+      mustErrorOnce("C.Receipt+", "g.sku", RuleId.ValueTypeMismatch, td)
+      of(run("C.Receipt+", "g.sku", td), RuleId.ElementForCollection) mustBe empty
+    }
+
+    "not be reported into a mapping" in { (td: TestData) =>
+      val msgs = run("mapping from String to C.Receipt", "g.r", td)
+      of(msgs, RuleId.ElementForCollection) mustBe empty
+    }
+  }
 }

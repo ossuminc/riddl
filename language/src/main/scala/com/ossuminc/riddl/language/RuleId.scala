@@ -598,6 +598,9 @@ enum RuleId(
   /** [1.29](a), Reid 2026-11-18: an optional value for a required field is an ADVISORY asking for
     * a guard -- emptiness is a run-time fact, and the generator proceeds and chooses. */
   case OptionalForRequired extends RuleId("value-optional-for-required")
+  /** Reid, 2026-11-25: a single element given where a collection is required (`f: T+` filled by a
+    * bare `T`). Write `appending x to xs`; `empty`, `prompt(…)` and a collection value are not it. */
+  case ElementForCollection extends RuleId("value-element-for-collection")
   // Reid, 2026-11-23 (synapify's DineIn run): an optional operand of ordering or arithmetic.
   case OptionalOperand extends RuleId("value-optional-operand")
   /** BACKLOG [1.27], Reid 2026-11-19: `minutes of <d>` needs a Duration. */

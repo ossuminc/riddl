@@ -468,3 +468,4 @@ msg-answer-unreachable
 stmt-yield-duplicates-creation
 type-range-max-zero
 value-optional-operand
+value-element-for-collection
