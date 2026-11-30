@@ -1703,6 +1703,10 @@ object JsonAstBuilder:
           filter.map(buildValue),
           buildValue(projection)
         )
+      case AppendingValueDto(element, collection) =>
+        AppendingValue(curAt, buildValue(element), buildValue(collection))
+      case RemovingValueDto(collection, element, key) =>
+        RemovingValue(curAt, buildValue(collection), buildValue(element), key.map(Identifier(curAt, _)))
       case SumValueDto(collection, element, by) =>
         SumValue(curAt, buildValue(collection), element.map(Identifier(curAt, _)), by.map(buildValue))
       case MembershipValueDto(collection, element) =>

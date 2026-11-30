@@ -8,6 +8,7 @@ package com.ossuminc.riddl.passes
 
 import com.ossuminc.riddl.language.AST.*
 import com.ossuminc.riddl.language.{At, Finder}
+import com.ossuminc.riddl.language.bast.BASTReader
 import com.ossuminc.riddl.language.parsing.{RiddlParserInput, TopLevelParser}
 import com.ossuminc.riddl.passes.prettify.{PrettifyOutput, PrettifyPass}
 import com.ossuminc.riddl.utils.pc
@@ -151,6 +152,28 @@ class CollectionValueFormsRoundTripTest extends AnyWordSpec with Matchers {
       val keyed = RemovingValue(At.empty, xs, ref("v"), Some(Identifier(At.empty, "k")))
       OtherwiseValue(At.empty, keyed, ys).format mustBe
         "(removing from xs where k == v) otherwise ys"
+    }
+
+    "BAST round-trips all three forms" in {
+      val text = Files.readString(Path.of("language/input/collection-value-forms.riddl"))
+      val original = parse(text, "collection-value-forms.riddl")
+      val written = Pass
+        .runThesePasses(PassInput(original), Seq(BASTWriterPass.creator()))
+        .outputOf[BASTOutput](BASTWriterPass.name)
+        .getOrElse(fail("no BAST output"))
+      BASTReader.read(written.bytes) match
+        case Right(back) =>
+          // A count that went DOWN is the writeContents trap; trees prove nothing was misread.
+          Finder(back.contents).recursiveFindByType[AppendingValue] must have size
+            Finder(original.contents).recursiveFindByType[AppendingValue].size
+          Finder(back.contents).recursiveFindByType[RemovingValue].map(_.key.map(_.value)).toSet mustBe
+            scala.collection.immutable.Set(Some("sku"), None)
+          trees(back) mustBe trees(original)
+          // A Module read back is re-rooted so the prettify oracle can run on it.
+          val rerooted = Root(At.empty, back.contents.asInstanceOf[com.ossuminc.riddl.language.Contents[RootContents]])
+          prettify(rerooted).mustBe(prettify(original))
+        case Left(errors) => fail(s"BAST read failed: ${errors.format}")
+      end match
     }
   }
 }

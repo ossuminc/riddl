@@ -1730,6 +1730,22 @@ class BASTWriter(val writer: ByteBufferWriter, val stringTable: StringTable) {
             writeValue(f)
           case None => writer.writeU8(0)
         writeValue(cm.projection)
+      // 2026-11-30 (revision 40): the collection value forms -- value tags 31 and 32.
+      case av: AppendingValue =>
+        writer.writeU8(31)
+        writeLocation(av.loc)
+        writeValue(av.element)
+        writeValue(av.collection)
+      case rv: RemovingValue =>
+        writer.writeU8(32)
+        writeLocation(rv.loc)
+        writeValue(rv.collection)
+        writeValue(rv.value) // the element, or for the keyed form the key's value
+        rv.key match
+          case Some(k) =>
+            writer.writeU8(1)
+            writeIdentifierInline(k)
+          case None => writer.writeU8(0)
       case ow: OtherwiseValue =>
         writer.writeU8(25)
         writeLocation(ow.loc)

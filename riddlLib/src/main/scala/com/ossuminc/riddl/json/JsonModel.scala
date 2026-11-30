@@ -1099,6 +1099,16 @@ object JsonModel:
     projection: ValueDto
   ) extends ValueDto
 
+  /** 2026-11-30: `{ "value": "appending", "element": <value>, "collection": <value> }` */
+  case class AppendingValueDto(element: ValueDto, collection: ValueDto) extends ValueDto
+
+  /** 2026-11-30: `{ "value": "removing", "collection": <value>, "element": <value>, "key": "k" }`.
+    * The operand is `element` because `value` is the tag key; `key` only for the keyed form, where
+    * `element` is the key's value.
+    */
+  case class RemovingValueDto(collection: ValueDto, element: ValueDto, key: Option[String])
+      extends ValueDto
+
   /** BACKLOG [1.27]: `{ "value": "conditional", "condition": <value>, "then": <value>, "else":
     * <value> }`
     */
@@ -2058,6 +2068,14 @@ object JsonModel:
           m.get("filter").map(readValue),
           readValue(m("projection"))
         )
+      case "appending" =>
+        AppendingValueDto(readValue(m("element")), readValue(m("collection")))
+      case "removing" =>
+        RemovingValueDto(
+          readValue(m("collection")),
+          readValue(m("element")),
+          m.get("key").map(_.str)
+        )
       case "sum" =>
         SumValueDto(readValue(m("collection")), m.get("element").map(_.str), m.get("by").map(readValue))
       case "query" => // B2
@@ -2244,6 +2262,20 @@ object JsonModel:
             "element" -> ujson.Str(element)
           ) ++ filter.map(f => "filter" -> writeValue(f)).toSeq ++
             Seq("projection" -> writeValue(projection))
+        )
+      case AppendingValueDto(element, collection) =>
+        ujson.Obj(
+          "value" -> ujson.Str("appending"),
+          "element" -> writeValue(element),
+          "collection" -> writeValue(collection)
+        )
+      case RemovingValueDto(collection, element, key) =>
+        ujson.Obj.from(
+          Seq[(String, ujson.Value)](
+            "value" -> ujson.Str("removing"),
+            "collection" -> writeValue(collection),
+            "element" -> writeValue(element)
+          ) ++ key.map(k => "key" -> ujson.Str(k)).toSeq
         )
       case SumValueDto(collection, element, by) =>
         ujson.Obj.from(

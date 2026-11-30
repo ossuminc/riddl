@@ -201,7 +201,11 @@ package object bast {
     // (TYPE_REF) decoded as a RangeType and derailed every byte after it. Latent only because no
     // parser rule built a SpecificRange until this revision gave it a spelling. A revision-38
     // reader misreads the new tag; a revision-38 file holding a SpecificRange was never sound.
-    39 // cardinality range
+    // 40 (2026-11-30) adds value tags 31 and 32, the collection value forms: `appending` (loc,
+    // element, collection) and `removing` (loc, collection, value, a key-presence byte and the
+    // key); a revision-39 reader throws on them.
+    40 // appending/removing
+    // 39 was the cardinality range
     // 38 was the collection map
     // 37 was calendar periods
     // 36 was calendar and cron schedules

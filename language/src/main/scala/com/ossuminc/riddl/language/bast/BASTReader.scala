@@ -2805,6 +2805,16 @@ class BASTReader(
         val element = readIdentifierInline()
         val filter = if reader.readU8() != 0 then Some(readValue()) else None
         CollectionMap(loc, coll, element, filter, readValue())
+      case 31 => // 2026-11-30: AppendingValue (revision 40)
+        val loc = readLocation()
+        val element = readValue()
+        AppendingValue(loc, element, readValue())
+      case 32 => // 2026-11-30: RemovingValue (revision 40)
+        val loc = readLocation()
+        val coll = readValue()
+        val value = readValue()
+        val key = if reader.readU8() != 0 then Some(readIdentifierInline()) else None
+        RemovingValue(loc, coll, value, key)
       case 25 => // BACKLOG [1.27]: OtherwiseValue (revision 34)
         val loc = readLocation()
         val v = readValue()
