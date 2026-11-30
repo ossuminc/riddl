@@ -44,12 +44,13 @@ class CollectionValueFormsTest extends AbstractValidatingTest {
     s"""domain D is { context C is {
        |  record Receipt is { sku: String, qty: Integer } with { briefly "r" }
        |  type Receipts is C.Receipt+ with { briefly "rs" }
+  record Line is { n: Natural } with { briefly "l" }
        |  command Go yields event Done is { r: C.Receipt, sku: String, ro: C.Receipt? }
        |    with { briefly "c" }
        |  event Done is { f: $fieldType } with { briefly "e" }
        |  entity E is {
        |    record F is {
-       |      rs: C.Receipt*, plus: C.Receipt+, named: C.Receipts,
+       |      rs: C.Receipt*, plus: C.Receipt+, named: C.Receipts, ns: Integer*, nats: C.Line*,
        |      m: mapping from String to C.Receipt, some: C.Receipt{,3}, few: C.Receipt{2,3}
        |    } with { briefly "f" }
        |    state S of record E.F
@@ -103,11 +104,25 @@ class CollectionValueFormsTest extends AbstractValidatingTest {
     }
 
     "the keyed removing types its key" in { (td: TestData) =>
-      val m = mustErrorOnce(
+      mustErrorOnce(
         "C.Receipt*", "(removing from E.S.rs where sku == 3)", RuleId.ValueTypeMismatch, td
+      )
+      val m = mustErrorOnce(
+        "C.Receipt*", "(removing from E.S.rs where sku == g.r)", RuleId.ValueTypeMismatch, td
       )
       m.message must include("sku")
       mustBeClean("C.Receipt*", "(removing from E.S.rs where sku == g.sku)", td)
+    }
+
+    "a literal is held to its own judge, not loose numeric assignability" in { (td: TestData) =>
+      mustErrorOnce("Integer*", "(appending 1.5 to E.S.ns)", RuleId.NotWholeNumber, td)
+      mustErrorOnce("Integer*", "(removing 1.5 from E.S.ns)", RuleId.NotWholeNumber, td)
+      mustErrorOnce("C.Line*", "(removing from E.S.nats where n == -1)", RuleId.NotNatural, td)
+      mustErrorOnce(
+        "C.Receipt*", "(removing from E.S.rs where qty == 1.5)", RuleId.NotWholeNumber, td
+      )
+      mustBeClean("Integer+", "(appending 3 to E.S.ns)", td)
+      mustBeClean("C.Line*", "(removing from E.S.nats where n == 2)", td)
     }
 
     "an unknown key is reported" in { (td: TestData) =>

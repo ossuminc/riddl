@@ -12292,6 +12292,30 @@ case class ValidationPass(
         validateOverCollection(collection, None, None, keyword, parents, lets, elements)
   end validateEditedCollection
 
+  /** 2026-11-25: judge the element (or a key's value) of `appending`/`removing` against the type
+    * it must have, as every other typed position does (`checkArgumentTypes`): a written number by
+    * its own judge, since numeric assignability is deliberately loose and literals are held
+    * stricter; a written time string as ISO-8601 beside the assignability check; `empty` and
+    * `prompt(…)` skipped, their own checks being context-free.
+    */
+  private def checkEditedValueFits(
+    expected: TypeExpression,
+    v: Value,
+    what: String,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    v match
+      case _: EmptyValue | _: PromptValue => ()
+      case nl: NumericLiteral             => checkNumericLiteralConformance(nl, expected)
+      case other =>
+        checkLiteralConformance(other, expected)
+        valueTypeExpr(other, parents, lets, elements).foreach { actual =>
+          checkAssignable(expected, actual, None, parents, other.loc, what)
+        }
+  end checkEditedValueFits
+
   /** BACKLOG [1.27]: the element scope a `sum … as e by <expr>` projection sees -- the same
     * `elements` map a `foreach` element uses. An element of an untypable collection is bound to
     * `Anything`, so the projection is not blamed for the collection's own unresolved reference.
@@ -12980,9 +13004,7 @@ case class ValidationPass(
         validateEditedCollection(
           av.collection, "'appending'", "appended to", parents, lets, elements
         ).foreach { elemType =>
-          operandTypeExpr(av.element, parents, lets, elements).foreach { actual =>
-            checkAssignable(elemType, actual, None, parents, av.element.loc, "The element")
-          }
+          checkEditedValueFits(elemType, av.element, "The element", parents, lets, elements)
         }
       case rv: RemovingValue =>
         validateValue(rv.value, parents, lets, elements)
@@ -12991,20 +13013,16 @@ case class ValidationPass(
         ).foreach { elemType =>
           rv.key match
             case None =>
-              operandTypeExpr(rv.value, parents, lets, elements).foreach { actual =>
-                checkAssignable(elemType, actual, None, parents, rv.value.loc, "The element")
-              }
+              checkEditedValueFits(elemType, rv.value, "The element", parents, lets, elements)
             case Some(k) =>
               val fields: Option[Seq[Field]] = aliasFreeTypeExpr(elemType) match
                 case agg: AggregateTypeExpression => Some(agg.fields)
                 case _                            => None
               fields.flatMap(_.find(_.id.value == k.value)) match
                 case Some(field) =>
-                  operandTypeExpr(rv.value, parents, lets, elements).foreach { actual =>
-                    checkAssignable(
-                      field.typeEx, actual, None, parents, rv.value.loc, s"Key '${k.value}'"
-                    )
-                  }
+                  checkEditedValueFits(
+                    field.typeEx, rv.value, s"Key '${k.value}'", parents, lets, elements
+                  )
                 case None =>
                   // The same shape as the `remove ... where` statement's message.
                   messages.addError(
