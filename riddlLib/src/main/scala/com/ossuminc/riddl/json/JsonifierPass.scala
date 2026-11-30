@@ -1645,6 +1645,12 @@ class JsonifierPass(input: PassInput, outputs: PassesOutput)(using PlatformConte
         cm.filter.map(serializeValue),
         serializeValue(cm.projection)
       )
+    // 2026-11-25: the collection value forms parse but have no JSON shape yet -- the JSON task of
+    // the collection-value-forms plan replaces this arm. A throw, never a silent fall-through.
+    case v @ (_: AppendingValue | _: RemovingValue) =>
+      throw new IllegalStateException(
+        s"JsonifierPass has no JSON shape yet for ${v.getClass.getSimpleName} at ${v.loc}"
+      )
     case sv: SumValue =>
       SumValueDto(serializeValue(sv.collection), sv.element.map(_.value), sv.by.map(serializeValue))
     case mv: MembershipValue => MembershipValueDto(serializeValue(mv.collection), serializeValue(mv.element))

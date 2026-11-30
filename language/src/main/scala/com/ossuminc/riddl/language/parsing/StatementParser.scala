@@ -866,6 +866,36 @@ private[parsing] trait StatementParser {
     }
   }
 
+  /** The collection value forms (Reid, 2026-11-25): `appending <x> to <xs>`. `appending` is NOT
+    * reserved, so the keyword is `NoCut` AND the first cut waits until `to`: a field named
+    * `appending` followed by anything that is not an element (`}`, the next statement) must still
+    * backtrack to the bare-path atom. The words and their order mirror the `append` statement; the
+    * element is an additive expression, which stops at `to`, and the collection an atom.
+    */
+  private def appendingValue[u: P]: P[AppendingValue] = {
+    P(
+      Index ~ NoCut(Keywords.keyword("appending")) ~ additive ~ to ~/ arithAtom ~ Index
+    ).map { case (start, element, coll, end) => AppendingValue(at(start, end), element, coll) }
+  }
+
+  /** `removing from <xs> where <k> == <v>` and `removing <x> from <xs>` (2026-11-25). The keyed
+    * form is tried FIRST, as in the `remove` statement: `from` is reserved, so it can never begin
+    * an element. `removing` is NOT reserved, so neither branch cuts before a word that only this
+    * form can have put there -- `where` for the keyed form, `from` for the other -- and a field
+    * named `removing` still backtracks to the bare-path atom.
+    */
+  private def removingValue[u: P]: P[RemovingValue] = {
+    P(
+      Index ~ (
+        (NoCut(Keywords.keyword("removing") ~ from) ~ arithAtom ~ Keywords.where ~/ identifier ~
+          "==" ~/ additive).map { case (coll, key, v) => (coll, v, Some(key)) } |
+          (NoCut(Keywords.keyword("removing")) ~ additive ~ from ~/ arithAtom).map {
+            case (v, coll) => (coll, v, None)
+          }
+      ) ~ Index
+    ).map { case (start, (coll, v, key), end) => RemovingValue(at(start, end), coll, v, key) }
+  }
+
   /** BACKLOG [1.27]: `when <cond> then <a> else <b> end` as a VALUE. The condition is the
     * statement's forms minus the deprecated bare string; the branches are full values, so a
     * multi-way choice nests in the `else`. Closed by `end`, it is an atom of the ladder.
@@ -1072,6 +1102,8 @@ private[parsing] trait StatementParser {
         sumValue.map(sv => sv: Value) |
         oneOfValue.map(ov => ov: Value) |
         collectionMap.map(cm => cm: Value) | // 2026-11-21
+        appendingValue.map(av => av: Value) | // 2026-11-25
+        removingValue.map(rv => rv: Value) |
         conditionalValue.map(cv => cv: Value) |
         durationLiteral.map(dl => dl: Value) |
         calendarPeriodLiteral.map(cp => cp: Value) | // BACKLOG [1.32]

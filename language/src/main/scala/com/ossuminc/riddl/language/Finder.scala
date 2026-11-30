@@ -262,6 +262,8 @@ object Finder:
     case sv: SumValue            => sv.collection +: sv.by.toSeq
     case ov: OneOfValue          => Seq(ov.collection, ov.predicate)
     case cm: CollectionMap       => (cm.collection +: cm.filter.toSeq) :+ cm.projection
+    case av: AppendingValue      => Seq(av.element, av.collection) // 2026-11-25
+    case rv: RemovingValue       => Seq(rv.collection, rv.value) ++ rv.key.toSeq
     case ow: OtherwiseValue      => Seq(ow.value, ow.fallback)
     case cv: ConditionalValue    => Seq(cv.condition, cv.thenValue, cv.elseValue)
     case mv: MembershipValue     => Seq(mv.collection, mv.element)

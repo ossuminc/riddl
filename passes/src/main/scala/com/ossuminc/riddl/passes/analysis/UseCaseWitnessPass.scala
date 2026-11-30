@@ -237,6 +237,8 @@ case class UseCaseWitnessPass(
       case cm: CollectionMap =>
         getInputRefsIn(cm.collection) ++ cm.filter.toSeq.flatMap(getInputRefsIn) ++
           getInputRefsIn(cm.projection)
+      case av: AppendingValue => getInputRefsIn(av.element) ++ getInputRefsIn(av.collection)
+      case rv: RemovingValue  => getInputRefsIn(rv.collection) ++ getInputRefsIn(rv.value)
       case ow: OtherwiseValue => getInputRefsIn(ow.value) ++ getInputRefsIn(ow.fallback)
       case cv: ConditionalValue =>
         getInputRefsIn(cv.condition) ++ getInputRefsIn(cv.thenValue) ++ getInputRefsIn(cv.elseValue)

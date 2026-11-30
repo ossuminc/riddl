@@ -444,20 +444,42 @@ case class RiddlFileEmitter(url: URL)(using PlatformContext) extends FileBuilder
           if CollectionMap.filterNeedsParens(f) then add("(").emitValue(f).add(")") else emitValue(f)
         }
         add(" yielding ").emitValue(cm.projection)
+      // 2026-11-25: `AST.AppendingValue.format` / `AST.RemovingValue.format`, written by hand.
+      // Their operands are `CollectionValues.parenthesized`, which is `emitCollectionOperand` here.
+      case av: AppendingValue =>
+        add("appending ")
+        emitCollectionOperand(av.element)
+        add(" to ")
+        emitCollectionOperand(av.collection)
+      case rv: RemovingValue =>
+        rv.key match
+          case None =>
+            add("removing ")
+            emitCollectionOperand(rv.value)
+            add(" from ")
+            emitCollectionOperand(rv.collection)
+          case Some(k) =>
+            add("removing from ")
+            emitCollectionOperand(rv.collection)
+            add(s" where ${k.format} == ")
+            emitCollectionOperand(rv.value)
       case cv: ConditionalValue => // BACKLOG [1.27]: closed by `when`/`end`, never parenthesized
         add("when ").emitValue(cv.condition)
         add(" then ").emitValue(cv.thenValue)
         add(" else ").emitValue(cv.elseValue)
         add(" end")
       case ow: OtherwiseValue => // BACKLOG [1.27]: left-associative, the loosest level
-        // A map's projection would absorb the `otherwise` -- `OtherwiseValue.format`'s rule.
+        // A map's projection would absorb the `otherwise` -- `OtherwiseValue.format`'s rule --
+        // and the collection value forms (2026-11-25) are parenthesized beside it the same way.
         ow.value match
-          case _: CollectionMap => add("(").emitValue(ow.value).add(")")
-          case _                => emitValue(ow.value)
+          case _: CollectionMap | _: AppendingValue | _: RemovingValue =>
+            add("(").emitValue(ow.value).add(")")
+          case _ => emitValue(ow.value)
         add(" otherwise ")
         ow.fallback match
-          case _: OtherwiseValue | _: CollectionMap => add("(").emitValue(ow.fallback).add(")")
-          case _                                    => emitValue(ow.fallback)
+          case _: OtherwiseValue | _: CollectionMap | _: AppendingValue | _: RemovingValue =>
+            add("(").emitValue(ow.fallback).add(")")
+          case _ => emitValue(ow.fallback)
       case mv: MembershipValue =>
         emitCollectionOperand(mv.collection)
         add(" contains ")

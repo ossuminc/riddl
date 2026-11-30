@@ -871,7 +871,8 @@ object AST:
     GetValue | PromptValue | BooleanExpression | Call | Ask | SelfValue | SystemValue | Create |
     NumericLiteral | LookupValue | EmptyValue | ArithmeticExpression | DurationLiteral |
     QueryValue | TableRef | CollectionPredicate | CollectionFilter | CountValue |
-    MembershipValue | DurationUnitsValue | SumValue | OneOfValue | CollectionMap | OtherwiseValue | ConditionalValue | Requires | Returns | InvariantBlock | Recurrence |
+    MembershipValue | DurationUnitsValue | SumValue | OneOfValue | CollectionMap | AppendingValue |
+    RemovingValue | OtherwiseValue | ConditionalValue | Requires | Returns | InvariantBlock | Recurrence |
     CalendarSchedule | CronSchedule | CalendarPeriodLiteral
 
   /** Type of definitions that occur in a [[Root]] without [[Include]]. [[Root]] deliberately stays
@@ -3305,7 +3306,8 @@ object AST:
     * BACKLOG [1.32] (2026-11-20) adds [[CalendarSchedule]] and [[CronSchedule]], making
     * twenty-nine -- values only so they can stand in a recurrence's `period` -- and
     * [[CalendarPeriodLiteral]], the thirtieth, a value only so it can be an arithmetic operand.
-    * The collection map, [[CollectionMap]] (2026-11-21), is the thirty-first.
+    * The collection map, [[CollectionMap]] (2026-11-21), is the thirty-first. The collection value
+    * forms (2026-11-25), [[AppendingValue]] and [[RemovingValue]], make thirty-three.
     */
   type Value =
     LiteralString | PromptValue | Constructor | ValueRef | GetValue | BooleanExpression | Call |
@@ -3313,7 +3315,7 @@ object AST:
       ArithmeticExpression | DurationLiteral | ConstantRef | QueryValue | CollectionPredicate |
       CollectionFilter | CountValue | MembershipValue | DurationUnitsValue | SumValue | OneOfValue |
       OtherwiseValue | ConditionalValue | CalendarSchedule | CronSchedule | CalendarPeriodLiteral |
-      CollectionMap
+      CollectionMap | AppendingValue | RemovingValue
 
   /** A54: a single argument supplied to a [[Constructor]]. Positional when `name` is `None`; named
     * (`id = value`) when `name` is `Some`. Validation requires positional arguments to precede
@@ -4556,6 +4558,46 @@ object AST:
     def filterFormat(v: Value): String = if filterNeedsParens(v) then s"(${v.format})" else v.format
   end CollectionMap
 
+  /** The collection value forms (Reid, 2026-11-25): `appending <x> to <xs>` -- `xs` with `x`
+    * added. A VALUE: `xs` is unchanged and the result is a new collection of the same element
+    * type. The participle mirrors the `append` statement word for word and marks the form as a
+    * value. `appending` is NOT reserved; it is recognised only where a value begins.
+    *
+    * The collection is an atom, so the form ends there -- but the element is an additive
+    * expression, and the form is grouped with the other keyword-led collection forms: as the
+    * operand of any operator it is parenthesized ([[CollectionValues.alwaysParenthesized]]), and
+    * so on either side of an `otherwise`.
+    */
+  @JSExportTopLevel("AppendingValue")
+  case class AppendingValue(loc: At, element: Value, collection: Value) extends RiddlValue:
+    override def kind: String = "Appending Value"
+    def format: String =
+      s"appending ${CollectionValues.parenthesized(element)} to " +
+        CollectionValues.parenthesized(collection)
+  end AppendingValue
+
+  /** The collection value forms (Reid, 2026-11-25): `removing <x> from <xs>` -- `xs` without the
+    * elements equal to `x` -- and `removing from <xs> where <k> == <v>` -- `xs` without the
+    * elements whose field `k` equals `v`. Both remove EVERY match, as the `remove` statement does.
+    * `key` is `Some` for the keyed form. `removing` is NOT reserved.
+    *
+    * The keyed form ends in a value, so it is open on its right: as the operand of any operator
+    * the form is parenthesized ([[CollectionValues.alwaysParenthesized]]), and so on either side
+    * of an `otherwise`.
+    */
+  @JSExportTopLevel("RemovingValue")
+  case class RemovingValue(loc: At, collection: Value, value: Value, key: Option[Identifier])
+      extends RiddlValue:
+    override def kind: String = "Removing Value"
+    def format: String = key match
+      case None =>
+        s"removing ${CollectionValues.parenthesized(value)} from " +
+          CollectionValues.parenthesized(collection)
+      case Some(k) =>
+        s"removing from ${CollectionValues.parenthesized(collection)} where ${k.format} == " +
+          CollectionValues.parenthesized(value)
+  end RemovingValue
+
   /** BACKLOG [1.27] (Reid, 2026-11-19): `<value> otherwise <fallback>` -- `value` when it is not
     * empty, else `fallback`, which is evaluated only when needed. `value` must admit empty (`T?`,
     * `T*`, `T{0,n}`); of an optional the result is the type inside it, so `line.qty otherwise 0`
@@ -4571,12 +4613,14 @@ object AST:
     override def kind: String = "Otherwise Value"
     def format: String =
       val right = fallback match
-        case _: OtherwiseValue | _: CollectionMap => s"(${fallback.format})"
-        case _                                    => fallback.format
-      // A map's projection is a full value and would absorb this `otherwise`.
+        case _: OtherwiseValue | _: CollectionMap | _: AppendingValue | _: RemovingValue =>
+          s"(${fallback.format})"
+        case _ => fallback.format
+      // A map's projection is a full value and would absorb this `otherwise`; so would the
+      // value that ends an `appending`/`removing` form (2026-11-25).
       val left = value match
-        case _: CollectionMap => s"(${value.format})"
-        case _                => value.format
+        case _: CollectionMap | _: AppendingValue | _: RemovingValue => s"(${value.format})"
+        case _                                                       => value.format
       s"$left otherwise $right"
   end OtherwiseValue
 
@@ -4625,6 +4669,8 @@ object AST:
       case _: CollectionPredicate | _: CollectionFilter => true
       // 2026-11-21: a map ends in its projection, a full value.
       case _: CollectionMap => true
+      // 2026-11-25: the collection value forms, grouped with the keyword-led collection forms.
+      case _: AppendingValue | _: RemovingValue => true
       // riddl-models, 2026-11-21: the keyword-led VALUE OPERANDS are not atoms of the expression
       // ladder (`value_operand`, not `arithmetic_atom`), so as the operand of any operator they
       // reach it only through `"(" value ")"`. Dropping the parentheses made

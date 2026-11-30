@@ -646,6 +646,12 @@ case class ResolutionPass(input: PassInput, outputs: PassesOutput)(using io: Pla
         resolveValue(cm.collection, parents)
         cm.filter.foreach(resolveValue(_, parents))
         resolveValue(cm.projection, parents)
+      // 2026-11-25: the collection value forms. A keyed `removing`'s key is a BARE field name of
+      // the element type, like the `remove` statement's, so there is nothing for the refMap.
+      case av: AppendingValue =>
+        resolveValue(av.element, parents); resolveValue(av.collection, parents)
+      case rv: RemovingValue =>
+        resolveValue(rv.collection, parents); resolveValue(rv.value, parents)
       case ow: OtherwiseValue =>
         resolveValue(ow.value, parents); resolveValue(ow.fallback, parents)
       case cv: ConditionalValue =>

@@ -555,7 +555,8 @@ multiplicative_expression = arithmetic_atom { ("*" | "/") arithmetic_atom } ;
 (* BACKLOG [1.26]: `empty_value` is an atom so `x == empty` compares -- the opposite operand
    supplies its type. Before boolean_atom, whose bare path would read `empty` as a reference. *)
 arithmetic_atom = collection_predicate | count_value | duration_units_value | sum_value
-                | one_of_value | collection_map | conditional_value | duration_literal
+                | one_of_value | collection_map | appending_value | removing_value
+                | conditional_value | duration_literal
                 | calendar_period_literal
                 | literal_string | constant_ref | numeric_literal | empty_value | boolean_atom ;
 (* B5: `all of xs as e where p` and its `any`/`none` siblings -- a boolean; the element binding
@@ -583,6 +584,15 @@ one_of_value = "one" "of" arithmetic_atom "as" identifier "where" value ;
    parenthesized. *)
 collection_map = "each" "of" arithmetic_atom "as" identifier [ "where" boolean_expression ]
                  "yielding" value ;
+(* The collection value forms (Reid, 2026-11-25): `xs` with `x` added, `xs` without the elements
+   equal to `x`, and `xs` without the elements whose field `k` equals `v`. VALUES: the source
+   collection is unchanged. The words mirror the `append`/`remove` statements; the participle marks
+   a value. `appending` and `removing` are not reserved -- a field so named is still a reference.
+   The keyed `removing` is tried first, as in the statement: `from` is reserved and cannot begin an
+   element. As an operand of any operator, or beside an `otherwise`, each form is parenthesized. *)
+appending_value = "appending" additive_expression "to" arithmetic_atom ;
+removing_value  = "removing" ( "from" arithmetic_atom "where" identifier "==" additive_expression
+                             | additive_expression "from" arithmetic_atom ) ;
 (* BACKLOG [1.27]: a conditional VALUE -- only the chosen branch is evaluated; `else` is mandatory
    and a multi-way choice nests in it. The condition is the `when` statement's, without the
    deprecated bare string. *)

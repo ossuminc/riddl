@@ -1,0 +1,41 @@
+// Exercises the collection value forms (Reid, 2026-11-25):
+//   appending <element> to <collection>
+//   removing <element> from <collection>
+//   removing from <collection> where <field> == <value>
+// Each is a VALUE: the source collection is unchanged and the result is a new collection of the
+// same element type. `appending` and `removing` are NOT reserved. As the operand of an operator,
+// or beside an `otherwise`, each form is parenthesized. Exercised by fastparse
+// (CollectionValueFormsRoundTripTest) and by the EBNF/TatSu grammar (ebnf_tatsu_validator.py).
+domain Supply is {
+  context Receiving is {
+    record Receipt is { sku: String, qty: Integer } with { briefly "a receipt" }
+    record Bag is { rs: Receiving.Receipt* } with { briefly "a bag of receipts" }
+    command Receive is { receipt: Receiving.Receipt, receipts: Receiving.Receipt*, sku: String }
+      with { briefly "receive a receipt" }
+    entity Dock is {
+      state DS of record Receiving.Bag
+      inlet I is command Receive
+      handler DH is {
+        on r: command Receive is {
+          let more = appending r.receipt to r.receipts
+          let fewer = removing r.receipt from r.receipts
+          let keyed = removing from r.receipts where sku == r.sku
+          let n = count of (appending r.receipt to r.receipts)
+          let m = count of (removing from r.receipts where sku == r.sku)
+          let either = (removing r.receipt from r.receipts) otherwise r.receipts
+          let fallback = r.receipts otherwise (appending r.receipt to r.receipts)
+          let bag = record Receiving.Bag(rs = appending r.receipt to r.receipts)
+          log more
+          log fewer
+          log keyed
+          log n
+          log m
+          log either
+          log fallback
+          log bag
+        }
+        on other is { error "unexpected" }
+      } with { briefly "dh" }
+    } with { briefly "the dock" }
+  } with { briefly "receiving" }
+} with { briefly "supply" }

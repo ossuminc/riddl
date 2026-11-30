@@ -7741,6 +7741,8 @@ case class ValidationPass(
     case ov: OneOfValue => valueReferencedDefs(ov.collection) ++ valueReferencedDefs(ov.predicate)
     case cm: CollectionMap =>
       valueReferencedDefs(cm.collection) ++ cm.filter.toSeq.flatMap(valueReferencedDefs) ++ valueReferencedDefs(cm.projection)
+    case av: AppendingValue => valueReferencedDefs(av.element) ++ valueReferencedDefs(av.collection)
+    case rv: RemovingValue => valueReferencedDefs(rv.collection) ++ valueReferencedDefs(rv.value)
     case ow: OtherwiseValue => valueReferencedDefs(ow.value) ++ valueReferencedDefs(ow.fallback)
     case cv: ConditionalValue => valueReferencedDefs(cv.condition) ++ valueReferencedDefs(cv.thenValue) ++ valueReferencedDefs(cv.elseValue)
     case mv: MembershipValue => valueReferencedDefs(mv.collection) ++ valueReferencedDefs(mv.element)
@@ -8916,6 +8918,8 @@ case class ValidationPass(
     case cm: CollectionMap =>
       countValueFailPoints(cm.collection) + cm.filter.map(countValueFailPoints).getOrElse(0) +
         countValueFailPoints(cm.projection)
+    case av: AppendingValue => countValueFailPoints(av.element) + countValueFailPoints(av.collection)
+    case rv: RemovingValue => countValueFailPoints(rv.collection) + countValueFailPoints(rv.value)
     case ow: OtherwiseValue => countValueFailPoints(ow.value) + countValueFailPoints(ow.fallback)
     // [1.27]: only ONE branch runs, so a conditional counts the MAX of its branches.
     case cv: ConditionalValue =>
@@ -9049,6 +9053,8 @@ case class ValidationPass(
     case ov: OneOfValue => stateReadsIn(ov.collection) ++ stateReadsIn(ov.predicate)
     case cm: CollectionMap =>
       stateReadsIn(cm.collection) ++ cm.filter.toSeq.flatMap(stateReadsIn) ++ stateReadsIn(cm.projection)
+    case av: AppendingValue => stateReadsIn(av.element) ++ stateReadsIn(av.collection)
+    case rv: RemovingValue => stateReadsIn(rv.collection) ++ stateReadsIn(rv.value)
     case ow: OtherwiseValue => stateReadsIn(ow.value) ++ stateReadsIn(ow.fallback)
     case cv: ConditionalValue => stateReadsIn(cv.condition) ++ stateReadsIn(cv.thenValue) ++ stateReadsIn(cv.elseValue)
     case mv: MembershipValue      => stateReadsIn(mv.collection) ++ stateReadsIn(mv.element)
@@ -9120,6 +9126,8 @@ case class ValidationPass(
     case ov: OneOfValue => initiatesIn(ov.collection) ++ initiatesIn(ov.predicate)
     case cm: CollectionMap =>
       initiatesIn(cm.collection) ++ cm.filter.toSeq.flatMap(initiatesIn) ++ initiatesIn(cm.projection)
+    case av: AppendingValue => initiatesIn(av.element) ++ initiatesIn(av.collection)
+    case rv: RemovingValue => initiatesIn(rv.collection) ++ initiatesIn(rv.value)
     case ow: OtherwiseValue => initiatesIn(ow.value) ++ initiatesIn(ow.fallback)
     case cv: ConditionalValue => initiatesIn(cv.condition) ++ initiatesIn(cv.thenValue) ++ initiatesIn(cv.elseValue)
     case mv: MembershipValue      => initiatesIn(mv.collection) ++ initiatesIn(mv.element)
@@ -9197,6 +9205,8 @@ case class ValidationPass(
     case ov: OneOfValue => systemValuesIn(ov.collection) ++ systemValuesIn(ov.predicate)
     case cm: CollectionMap =>
       systemValuesIn(cm.collection) ++ cm.filter.toSeq.flatMap(systemValuesIn) ++ systemValuesIn(cm.projection)
+    case av: AppendingValue => systemValuesIn(av.element) ++ systemValuesIn(av.collection)
+    case rv: RemovingValue => systemValuesIn(rv.collection) ++ systemValuesIn(rv.value)
     case ow: OtherwiseValue => systemValuesIn(ow.value) ++ systemValuesIn(ow.fallback)
     case cv: ConditionalValue => systemValuesIn(cv.condition) ++ systemValuesIn(cv.thenValue) ++ systemValuesIn(cv.elseValue)
     case mv: MembershipValue      => systemValuesIn(mv.collection) ++ systemValuesIn(mv.element)
@@ -9235,6 +9245,8 @@ case class ValidationPass(
     case ov: OneOfValue => asksIn(ov.collection) ++ asksIn(ov.predicate)
     case cm: CollectionMap =>
       asksIn(cm.collection) ++ cm.filter.toSeq.flatMap(asksIn) ++ asksIn(cm.projection)
+    case av: AppendingValue => asksIn(av.element) ++ asksIn(av.collection)
+    case rv: RemovingValue => asksIn(rv.collection) ++ asksIn(rv.value)
     case ow: OtherwiseValue => asksIn(ow.value) ++ asksIn(ow.fallback)
     case cv: ConditionalValue => asksIn(cv.condition) ++ asksIn(cv.thenValue) ++ asksIn(cv.elseValue)
     case mv: MembershipValue      => asksIn(mv.collection) ++ asksIn(mv.element)
@@ -11593,6 +11605,8 @@ case class ValidationPass(
       case _: CollectionPredicate | _: CountValue | _: MembershipValue => None
       case _: DurationUnitsValue | _: OneOfValue                       => None
       case _: CollectionMap => None // a collection of the projection's type, never a NAMED Type
+      // 2026-11-25: a collection of the source's element type, never a NAMED Type.
+      case _: AppendingValue | _: RemovingValue => None
       case cv: ConditionalValue =>
         conditionalResultType(cv, parents, lets, elements).flatMap {
           case ate: AliasedTypeExpression => resolveTypeAlias(ate)
@@ -12878,6 +12892,13 @@ case class ValidationPass(
           cm.collection, Some(cm.element), cm.filter, "'each of'", parents, lets, elements
         )
         validateValue(cm.projection, parents, lets, mapScope(cm, elemType, elements))
+      // 2026-11-25: the collection value forms. Sub-values only for now; typing is a later task.
+      case av: AppendingValue =>
+        validateValue(av.element, parents, lets, elements)
+        validateValue(av.collection, parents, lets, elements)
+      case rv: RemovingValue =>
+        validateValue(rv.collection, parents, lets, elements)
+        validateValue(rv.value, parents, lets, elements)
       case du: DurationUnitsValue =>
         validateValue(du.duration, parents, lets, elements)
         // Silent when the operand's type cannot be determined -- reasoning from absence is the
