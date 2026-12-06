@@ -76,6 +76,40 @@ Empty; the three riddl-models tasks of 2026-11-19 are in `task/done/` with Resul
 
 **Run `/ossuminc-skills:check-tasks` in the new session** — triage is the driver's call.
 
+## 2026-11-30 — `appending` / `removing`; a bare element is no collection
+
+From riddl-models
+(`task/done/2026-11-25-collection-values-and-collection-typed-let.md`):
+supply-chain's `SupplyOrder` fold must build a `Receipt+` as "the receipts
+so far plus this one", and nothing in RIDDL built a collection. Reid ruled
+2026-11-25 (spec
+`docs/superpowers/specs/2026-11-25-collection-value-forms-design.md`):
+
+- **Two value forms**, worded like the statements: `appending x to xs`,
+  `removing x from xs`, `removing from xs where k == v`. Not reserved;
+  parenthesized as any operand. BAST tags 31/32, **`FORMAT_REVISION` 40**;
+  JSON `"value": "appending"` / `"removing"`. Details in
+  `docs/claude/language-constructs.md`.
+- **Result cardinality**: appending gives `T+` (`T{max(n,1), m+1}`);
+  removing gives `T*` (`T{0,m}`). That is what lets a `Receipt*` partial
+  fill a `Receipt+` field.
+- **`value-element-for-collection`, a new Error**: a `Receipt` into a
+  `Receipt+` had validated clean, because `checkAssignable` strips
+  cardinality. `empty` and `prompt(…)` are exempt.
+- **Declined**: `let c: type T+` (a `let` takes a type NAME, CM §0.3
+  rule 6) and `append`/`remove` on a `let` local. `m at k` already reads a
+  mapping.
+
+Corpus census (191 entry points, before and after): all clean, and no rule
+moved. `value-element-for-collection` has ZERO corpus sites; supply-chain
+writes `receipts = prompt(…)`, which is exempt. Hand-offs filed in
+riddl-models and ossum.tech.
+
+**A gap fixed in a follow-up commit (`c09749c0e`)**: the element and
+key-value checks first went only through `checkAssignable`, whose numeric
+assignability is loose by design, so `appending 1.5 to` an `Integer*`
+validated. They now use the literal judges every other typed position uses.
+
 ## 2026-11-24 — nested state reads, prose values, and a projector's `set`
 
 Two tasks: riddl-models (state-record-out-of-scope missed nested paths) and synapify

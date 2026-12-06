@@ -986,6 +986,65 @@ B5 section) carries the lowering and the old ruling as history.
   under `mapScope`. No map-specific rule; effects in the projection are judged by the six walks,
   which recurse into all three parts.
 
+## Collection value forms — `appending` / `removing` (2026-11-30)
+
+`appending x to xs` · `removing x from xs` · `removing from xs where k == v`: `xs` with `x`
+added, `xs` without EVERY element equal to `x`, `xs` without every element whose field `k`
+equals `v`. VALUES, not statements: `xs` is unchanged and the result is a new collection of the
+same element type. Reid ruled them in 2026-11-25 (riddl-models' supply-chain fold, which had to
+build a `Receipt+` as "the receipts so far plus this one"); spec
+`docs/superpowers/specs/2026-11-25-collection-value-forms-design.md`, CM §40.
+
+- **Spelling.** The words mirror the `append`/`remove` STATEMENTS and the participle marks a
+  value. Method calls (`xs.append(x)`, the requester's spelling) were declined: a value path
+  followed by `.name(…)` collides with record methods. Reading a mapping stays `m at k`, which
+  already existed; there is no `lookup`/`get` form.
+- **Words.** Neither `appending` nor `removing` is reserved. The parser defers its first cut
+  past the leading word (to `to` for appending, `where` for keyed removing, `from` for by-value
+  removing), so a field named `appending` or `removing` still backtracks to a reference. The
+  keyed `removing` is tried first, as in the statement: `from` is reserved and cannot begin an
+  element. EBNF `appending_value` / `removing_value`.
+- **Precedence.** Each form is open on its right, so as the operand of ANY operator, and on
+  either side of an `otherwise`, it is parenthesized (`CollectionValues.alwaysParenthesized`).
+  `format` and `RiddlFileEmitter` carry that rule twice; `CollectionValueFormsRoundTripTest`
+  compares TREES, not text.
+- **AST.** `AppendingValue(loc, element, collection)` and `RemovingValue(loc, collection, value,
+  key: Option[Identifier])`, in `Value` and `NonDefinitionValues`, with explicit arms in
+  `Finder.fieldChildren`, `ResolutionPass`, `UseCaseWitnessPass`, the six `ValidationPass` walks
+  and `emitValue`.
+- **BAST.** Value tag **31** (`AppendingValue`: loc, element, collection) and **32**
+  (`RemovingValue`: loc, collection, value, key-presence byte, inline key identifier);
+  **`FORMAT_REVISION` 40**. `language/input/import/NotImplemented.bast` was regenerated (one
+  byte, the revision).
+- **JSON.** `{"value":"appending","element":…,"collection":…}` and
+  `{"value":"removing","collection":…,"element":…,"key"?:…}`. The removing operand is keyed
+  `element` because `value` is the tag key; `key` is written only for the keyed form. Two
+  `JSON_COVERAGE.md` rows.
+- **Typing** (`appendedResultType`/`removedResultType`, read through names). The source must be
+  `T*`, `T+` or `T{n,m}`; `T?` is not a collection (`value-not-a-collection`, via
+  `validateOverCollection`, reported once), and a Mapping is refused with a message pointing to
+  `m at k`. The element must be assignable to `T`; a keyed removing must name a field of the
+  element record (`stmt-collection-key-not-a-field`, the statement's message shape) and its value
+  must fit that field. Element and key-value LITERALS go through the literal judges like every
+  other typed position (`checkEditedValueFits`). Result cardinality: **appending** `T*`/`T+` →
+  `T+`, `T{n,m}` → `T{max(n,1), m+1}` (an open maximum stays open) — which is what lets a
+  `Receipt*` partial fill a `Receipt+` field; **removing**, both forms, `T*`/`T+` → `T*`,
+  `T{n,m}` → `T{0,m}`. A source that is not an editable collection gives NO type, so the
+  source's report is not repeated at the position the form fills.
+- **`value-element-for-collection` (Error).** A bare element where a collection is expected (a
+  `Receipt` into a `Receipt+`) used to validate clean, because `checkAssignable` compares
+  `underlyingTypeExpr`, which strips cardinality. `checkElementForCollection` (beside
+  `checkOptionalIntoRequired`) runs at constructor/call/`create`/`terminate` arguments, `put`,
+  `return`'s type-expression fallback and a `set` of an INLINE-typed field. A named-alias
+  `set`/`let`/`return` is already refused by identity, so it is not called there. Silent for
+  `empty`, `prompt(…)`, a value already a collection, a Mapping, and an element of the wrong
+  type (left to `value-type-mismatch`). The suggestion names `appending x to <collection>`.
+- **Declined.** `let c: type Receipt+` — a `let`'s type is already a type NAME (CM §0.3 rule 6,
+  [1.26]); write `type Receipts is Receipt+`. `append`/`remove` statements on a `let` local — a
+  `let` is a binding, not a variable, and the value forms make mutation unnecessary.
+- Fixture `language/input/collection-value-forms.riddl` (TatSu `✓`); suites
+  `CollectionValueFormsRoundTripTest`, `CollectionValueFormsTest`, `CollectionValueFormsJsonTest`.
+
 ## Collection statements — `append` / `remove` (2026-09-14)
 
 **Syntax.** `append <value> to field F` · `remove <value> from field F` ·
