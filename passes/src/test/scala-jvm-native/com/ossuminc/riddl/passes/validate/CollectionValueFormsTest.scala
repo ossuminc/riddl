@@ -24,9 +24,9 @@ import org.scalatest.TestData
   */
 class CollectionValueFormsTest extends AbstractValidatingTest {
 
-  private def messages(src: String, td: TestData): Seq[Message] =
+  private def messages(src: String, td: TestData, tips: Boolean = false): Seq[Message] =
     var out: Seq[Message] = Seq.empty
-    pc.withOptions(CommonOptions.default) { _ =>
+    pc.withOptions(CommonOptions.default.copy(provideTips = tips)) { _ =>
       out = Riddl.parseAndValidate(RiddlParserInput(src, td), shouldFailOnError = false) match
         case Right(result) => result.messages
         case Left(msgs)    => msgs
@@ -42,16 +42,22 @@ class CollectionValueFormsTest extends AbstractValidatingTest {
     */
   private def model(fieldType: String, arg: String, letLine: String = ""): String =
     s"""domain D is { context C is {
-       |  record Receipt is { sku: String, qty: Integer } with { briefly "r" }
+       |  record Receipt is { sku: String, qty: Integer, note: String? } with { briefly "r" }
        |  type Receipts is C.Receipt+ with { briefly "rs" }
-  record Line is { n: Natural } with { briefly "l" }
-       |  command Go yields event Done is { r: C.Receipt, sku: String, ro: C.Receipt? }
-       |    with { briefly "c" }
+       |  type MaybeReceipts is C.Receipt* with { briefly "mrs" }
+       |  type MaybeReceipt is C.Receipt? with { briefly "mr" }
+       |  type RSet is set of C.Receipt with { briefly "set" }
+       |  record Line is { n: Natural } with { briefly "l" }
+       |  command Go yields event Done is {
+       |    r: C.Receipt, sku: String, ro: C.Receipt?, mr: C.MaybeReceipt
+       |  } with { briefly "c" }
        |  event Done is { f: $fieldType } with { briefly "e" }
        |  entity E is {
        |    record F is {
        |      rs: C.Receipt*, plus: C.Receipt+, named: C.Receipts, ns: Integer*, nats: C.Line*,
-       |      m: mapping from String to C.Receipt, some: C.Receipt{,3}, few: C.Receipt{2,3}
+       |      m: mapping from String to C.Receipt, some: C.Receipt{,3}, few: C.Receipt{2,3},
+       |      st: set of C.Receipt, sq: sequence of C.Receipt, tb: table of C.Receipt of [3, 3],
+       |      gr: graph of C.Receipt, rp: replica of Integer, ast: C.RSet
        |    } with { briefly "f" }
        |    state S of record E.F
        |    inlet I is command Go
@@ -240,6 +246,153 @@ class CollectionValueFormsTest extends AbstractValidatingTest {
     "not be reported into a mapping" in { (td: TestData) =>
       val msgs = run("mapping from String to C.Receipt", "g.r", td)
       of(msgs, RuleId.ElementForCollection) mustBe empty
+    }
+  }
+  "the source of appending or removing (2026-12-05 review)" should {
+
+    "refuse a bare 'empty' as untyped, in all three forms" in { (td: TestData) =>
+      val a = mustErrorOnce("C.Receipt+", "(appending g.r to empty)", RuleId.EmptyUntyped, td)
+      a.message must include("the collection of 'appending'")
+      mustErrorOnce("C.Receipt*", "(removing g.r from empty)", RuleId.EmptyUntyped, td)
+      mustErrorOnce(
+        "C.Receipt*", "(removing from empty where sku == g.sku)", RuleId.EmptyUntyped, td
+      )
+    }
+
+    "accept 'empty T' naming a collection type, and judge the element against it" in {
+      (td: TestData) =>
+        mustBeClean("C.Receipt+", "(appending g.r to empty C.MaybeReceipts)", td)
+        mustBeClean("C.Receipt*", "(removing g.r from empty C.MaybeReceipts)", td)
+        mustBeClean("C.Receipt*", "(removing from empty C.MaybeReceipts where sku == g.sku)", td)
+        // Typed, so the wrong element is seen -- what the bare form hid.
+        mustErrorOnce(
+          "C.Receipt+", "(appending g.sku to empty C.MaybeReceipts)", RuleId.ValueTypeMismatch, td
+        )
+    }
+
+    "refuse every collection but T*, T+ and T{n,m}" in { (td: TestData) =>
+      for src <- Seq("E.S.st", "E.S.sq", "E.S.tb", "E.S.gr", "E.S.ast") do
+        val m = mustErrorOnce("C.Receipt+", s"(appending g.r to $src)", RuleId.NotACollection, td)
+        m.message must include("only 'T*', 'T+' and 'T{n,m}' can be edited")
+        m.message must include("appended to")
+      val r = mustErrorOnce(
+        "C.Receipt*", "(removing from E.S.tb where sku == g.sku)", RuleId.NotACollection, td
+      )
+      r.message must include("removed from")
+      mustErrorOnce("C.Receipt*", "(removing g.r from E.S.st)", RuleId.NotACollection, td)
+      mustErrorOnce("Integer+", "(appending 3 to E.S.rp)", RuleId.NotACollection, td)
+    }
+  }
+
+  "an 'empty' element or key value (2026-12-05 review)" should {
+
+    "be judged by the minimum-cardinality-zero rule" in { (td: TestData) =>
+      val a = mustErrorOnce("C.Receipt*", "(appending empty to E.S.rs)", RuleId.EmptyNotAllowed, td)
+      a.message must include("the element appended to 'E.S.rs'")
+      mustErrorOnce("C.Receipt*", "(removing empty from E.S.rs)", RuleId.EmptyNotAllowed, td)
+      val k = mustErrorOnce(
+        "C.Receipt*", "(removing from E.S.rs where qty == empty)", RuleId.EmptyNotAllowed, td
+      )
+      k.message must include("key field 'qty'")
+    }
+
+    "stay legal for a key field that may be empty" in { (td: TestData) =>
+      mustBeClean("C.Receipt*", "(removing from E.S.rs where note == empty)", td)
+    }
+  }
+
+  "an element for a NAMED collection argument (2026-12-05 review)" should {
+
+    "be one Error, the named mismatch, not two" in { (td: TestData) =>
+      val msgs = run("C.Receipts", "g.r", td)
+      withClue(clue(msgs)) {
+        errors(msgs).map(_.ruleId) mustBe Seq(Some(RuleId.ArgumentTypeMismatch))
+        of(msgs, RuleId.OptionalForRequired) mustBe empty
+      }
+    }
+
+    "be one Error and no Advisory for a named optional element" in { (td: TestData) =>
+      val msgs = run("C.Receipts", "g.mr", td)
+      withClue(clue(msgs)) {
+        errors(msgs).map(_.ruleId) mustBe Seq(Some(RuleId.ArgumentTypeMismatch))
+        of(msgs, RuleId.OptionalForRequired) mustBe empty
+      }
+    }
+
+    "leave a matching named collection clean" in { (td: TestData) =>
+      mustBeClean("C.Receipts", "E.S.named", td)
+    }
+  }
+
+  "an optional element where a T+ is expected (2026-12-05 review)" should {
+
+    "draw the Error alone as a constructor argument" in { (td: TestData) =>
+      val msgs = run("C.Receipt+", "g.ro", td)
+      withClue(clue(msgs)) {
+        errors(msgs).map(_.ruleId) mustBe Seq(Some(RuleId.ElementForCollection))
+        of(msgs, RuleId.OptionalForRequired) mustBe empty
+      }
+    }
+
+    "draw the Error alone as a return value" in { (td: TestData) =>
+      val src =
+        """domain D is { context C is {
+          |  type Names is String+ with { briefly "ns" }
+          |  record In is { mn: String? } with { briefly "i" }
+          |  function F is {
+          |    requires record C.In
+          |    returns type C.Names
+          |    return mn
+          |  } with { briefly "f" }
+          |} }
+          |""".stripMargin
+      val msgs = messages(src, td)
+      withClue(clue(msgs)) {
+        errors(msgs).map(_.ruleId) mustBe Seq(Some(RuleId.ElementForCollection))
+        of(msgs, RuleId.OptionalForRequired) mustBe empty
+      }
+    }
+
+    "draw the Error alone as a 'put' value" in { (td: TestData) =>
+      val src =
+        """domain D is {
+          |  application context App is {
+          |    type Names is String+ with { briefly "ns" }
+          |    command Refresh is { mn: String? } with { briefly "cmd" }
+          |    group Main is {
+          |      output Panel presents type App.Names
+          |    } with { briefly "g" }
+          |    handler Screen is {
+          |      on c: command Refresh { put c.mn to output Panel }
+          |    } with { briefly "h" }
+          |  } with { briefly "c" }
+          |} with { briefly "d" }
+          |""".stripMargin
+      val msgs = messages(src, td)
+      withClue(clue(msgs)) {
+        of(msgs, RuleId.ElementForCollection).size mustBe 1
+        errors(msgs).map(_.ruleId) mustBe Seq(Some(RuleId.ElementForCollection))
+        of(msgs, RuleId.OptionalForRequired) mustBe empty
+      }
+    }
+
+    "name the typed empty spelling in its suggestion" in { (td: TestData) =>
+      // Suggestions are stripped unless tips are on.
+      val msgs = messages(model("C.Receipt+", "g.r"), td, tips = true)
+      val m = of(msgs, RuleId.ElementForCollection).head
+      m.suggestion must include("'appending g.r to empty <CollectionType>' when there is none yet")
+    }
+  }
+
+  "an optional element appended (2026-12-05 review)" should {
+
+    "draw the optional-for-required Advisory, and no Error" in { (td: TestData) =>
+      val msgs = run("C.Receipt+", "(appending g.ro to E.S.rs)", td)
+      withClue(clue(msgs)) {
+        errors(msgs) mustBe empty
+        of(msgs, RuleId.OptionalForRequired).size mustBe 1
+      }
+      mustBeClean("C.Receipt+", "(appending g.r to E.S.rs)", td)
     }
   }
 }

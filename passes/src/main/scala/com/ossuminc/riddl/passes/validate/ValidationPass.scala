@@ -11210,6 +11210,11 @@ case class ValidationPass(
     * a collection, for a `Mapping` (it has no single element type, and a pair is not written this
     * way), and when the element type does not accept the value -- `checkAssignable` has reported
     * that mismatch already, and one mistake gets one message.
+    *
+    * @return
+    *   whether it reported, so a caller can skip `checkOptionalIntoRequired`: an optional element
+    *   where a `T+` is wanted is still not a collection, and "may be empty" would misdirect
+    *   (2026-12-05).
     */
   private def checkElementForCollection(
     expected: TypeExpression,
@@ -11217,23 +11222,25 @@ case class ValidationPass(
     value: Value,
     loc: At,
     what: String
-  ): Unit =
+  ): Boolean =
     val applies = value match
       case _: EmptyValue | _: PromptValue => false
       case _                              => true
-    if applies && isCollectionType(expected) && !isCollectionType(actual) &&
-      !dealias(expected).isInstanceOf[Mapping]
-    then
-      collectionElementType(expected).foreach { elem =>
-        if underlyingTypeExpr(elem).isAssignmentCompatible(underlyingTypeExpr(actual)) then
-          messages.addError(
-            loc,
-            s"$what is a collection '${expected.format}', but '${value.format}' is a single element",
-            suggestion = s"Write 'appending ${value.format} to <collection>', or supply a value " +
-              "whose type is a collection.",
-            ruleId = Some(RuleId.ElementForCollection)
-          )
-      }
+    val fires = applies && isCollectionType(expected) && !isCollectionType(actual) &&
+      !dealias(expected).isInstanceOf[Mapping] &&
+      collectionElementType(expected).exists(elem =>
+        underlyingTypeExpr(elem).isAssignmentCompatible(underlyingTypeExpr(actual))
+      )
+    if fires then
+      messages.addError(
+        loc,
+        s"$what is a collection '${expected.format}', but '${value.format}' is a single element",
+        suggestion = s"Write 'appending ${value.format} to <collection>' (or 'appending " +
+          s"${value.format} to empty <CollectionType>' when there is none yet), or supply a " +
+          "value whose type is a collection.",
+        ruleId = Some(RuleId.ElementForCollection)
+      )
+    fires
   end checkElementForCollection
 
   /** An OPTIONAL operand of an ordering comparison or of arithmetic (Reid, 2026-11-23, from
@@ -12261,20 +12268,23 @@ case class ValidationPass(
       case _ => ZeroOrMore(cm.loc, u)
   end collectionMapResultType
 
-  /** 2026-11-25: whether `te` is a collection `appending`/`removing` can edit -- any collection
-    * [[isCollectionType]] admits, read through names, except a `Mapping`, which has no single
-    * element type and is read with 'at' instead.
+  /** 2026-11-25: whether `te` is a collection `appending`/`removing` can edit: `T*`, `T+` or
+    * `T{n,m}`, read through names, and nothing else (spec and CM §40; narrowed 2026-12-05 from
+    * every collection but a `Mapping`). A set, sequence, graph, table or replica is a collection
+    * whose edit has semantics nobody has ruled on -- set insertion, a sequence position, a fixed
+    * table dimension -- so `validateEditedCollection` refuses it rather than guess.
     */
   private def isEditableCollection(te: TypeExpression): Boolean =
-    isCollectionType(te) && !isMappingType(te)
+    aliasFreeTypeExpr(te) match
+      case _: ZeroOrMore | _: OneOrMore | _: SpecificRange => true
+      case _                                               => false
 
   private def isMappingType(te: TypeExpression): Boolean =
     aliasFreeTypeExpr(te).isInstanceOf[Mapping]
 
   /** 2026-11-25: the type of `appending x to xs`, given `xs`'s type. Read through names: the
     * minimum becomes at least one and a bounded maximum grows by one, so `T*` and `T+` give `T+`
-    * and `T{n,m}` gives `T{max(n,1),m+1}`. Anything else (a sequence, a set, ...) is `source` as
-    * given, so a name is kept.
+    * and `T{n,m}` gives `T{max(n,1),m+1}`. Only an [[isEditableCollection]] source reaches here.
     */
   private def appendedResultType(source: TypeExpression): TypeExpression =
     aliasFreeTypeExpr(source) match
@@ -12287,22 +12297,36 @@ case class ValidationPass(
           math.max(sr.min, 1L),
           if sr.max == Long.MaxValue then sr.max else sr.max + 1
         )
-      case _ => source
+      case other =>
+        throw new IllegalStateException(
+          s"appendedResultType has no arm for ${other.getClass.getSimpleName}: only an " +
+            "isEditableCollection source may be typed"
+        )
 
   /** 2026-11-25: the type of `removing ... from xs`, either form, given `xs`'s type. Read through
     * names: the minimum drops to zero, since every match is removed, and the maximum is unchanged.
-    * So `T*` and `T+` give `T*` and `T{n,m}` gives `T{0,m}`. Anything else is `source` as given.
+    * So `T*` and `T+` give `T*` and `T{n,m}` gives `T{0,m}`. Only an [[isEditableCollection]]
+    * source reaches here.
     */
   private def removedResultType(source: TypeExpression): TypeExpression =
     aliasFreeTypeExpr(source) match
       case z: ZeroOrMore     => ZeroOrMore(z.loc, z.typeExp)
       case o: OneOrMore      => ZeroOrMore(o.loc, o.typeExp)
       case sr: SpecificRange => SpecificRange(sr.loc, sr.typeExp, 0L, sr.max)
-      case _                 => source
+      case other =>
+        throw new IllegalStateException(
+          s"removedResultType has no arm for ${other.getClass.getSimpleName}: only an " +
+            "isEditableCollection source may be typed"
+        )
 
-  /** 2026-11-25: validate the SOURCE of `appending`/`removing` and answer its element type. A
-    * `Mapping` is reported here, once, because [[validateOverCollection]] counts it a collection;
+  /** 2026-11-25: validate the SOURCE of `appending`/`removing` and answer its element type. Only
+    * `T*`, `T+` and `T{n,m}` can be edited ([[isEditableCollection]]). A `Mapping` and the other
+    * collections [[validateOverCollection]] counts as collections are reported here, once;
     * everything else is that helper's, which reports a non-collection (including a `T?`).
+    *
+    * A bare `empty` source is refused as untyped (`value-empty-untyped`, 2026-12-05): the source
+    * position supplies no type, and typing it from the element would be inference from usage.
+    * `empty T`, with `T` naming a collection type, is the spelling for "no elements yet".
     */
   private def validateEditedCollection(
     collection: Value,
@@ -12312,6 +12336,7 @@ case class ValidationPass(
     lets: Seq[LetStatement],
     elements: Map[String, TypeExpression]
   ): Option[TypeExpression] =
+    reportUntypedEmpty(collection, s"the collection of $keyword")
     valueTypeExpr(collection, parents, lets, elements) match
       case Some(te) if isMappingType(te) =>
         validateValue(collection, parents, lets, elements)
@@ -12319,8 +12344,19 @@ case class ValidationPass(
           collection.loc,
           s"$keyword needs a collection but '${collection.format}' is a mapping '${te.format}', " +
             s"which cannot be $verb; a mapping is read with 'at'",
-          suggestion = "Name a field or value whose type is 'T*', 'T+', 'T{n,m}' or another " +
-            "collection of single elements.",
+          suggestion = "Name a field or value whose type is 'T*', 'T+' or 'T{n,m}'.",
+          ruleId = Some(RuleId.NotACollection)
+        )
+        None
+      case Some(te) if isCollectionType(te) && !isEditableCollection(te) =>
+        validateValue(collection, parents, lets, elements)
+        messages.addError(
+          collection.loc,
+          s"$keyword needs a 'T*', 'T+' or 'T{n,m}' collection but '${collection.format}' is a " +
+            s"'${te.format}', which cannot be $verb; only 'T*', 'T+' and 'T{n,m}' can be edited " +
+            "by 'appending' and 'removing'",
+          suggestion = "Name a field or value whose type is 'T*', 'T+' or 'T{n,m}', or declare " +
+            "the collection with one of those cardinalities.",
           ruleId = Some(RuleId.NotACollection)
         )
         None
@@ -12331,24 +12367,35 @@ case class ValidationPass(
   /** 2026-11-25: judge the element (or a key's value) of `appending`/`removing` against the type
     * it must have, as every other typed position does (`checkArgumentTypes`): a written number by
     * its own judge, since numeric assignability is deliberately loose and literals are held
-    * stricter; a written time string as ISO-8601 beside the assignability check; `empty` and
-    * `prompt(…)` skipped, their own checks being context-free.
+    * stricter; a written time string as ISO-8601 beside the assignability check; `empty` by the
+    * minimum-cardinality-zero rule (`checkEmptyFits`), as in a comparison or a constructor
+    * argument; `prompt(…)` skipped, its own check being context-free.
+    *
+    * @param subject
+    *   what an `empty` is given to, for `checkEmptyFits`' message.
+    * @param adviseOptional
+    *   whether an optional value draws `checkOptionalIntoRequired`'s Advisory: true for the
+    *   element of `appending` (2026-12-05), which is a typed position like any other.
     */
   private def checkEditedValueFits(
     expected: TypeExpression,
     v: Value,
     what: String,
+    subject: String,
     parents: Parents,
     lets: Seq[LetStatement],
-    elements: Map[String, TypeExpression]
+    elements: Map[String, TypeExpression],
+    adviseOptional: Boolean = false
   ): Unit =
     v match
-      case _: EmptyValue | _: PromptValue => ()
-      case nl: NumericLiteral             => checkNumericLiteralConformance(nl, expected)
+      case ev: EmptyValue     => checkEmptyFits(ev, expected, subject, RuleId.EmptyNotAllowed)
+      case _: PromptValue     => ()
+      case nl: NumericLiteral => checkNumericLiteralConformance(nl, expected)
       case other =>
         checkLiteralConformance(other, expected)
         valueTypeExpr(other, parents, lets, elements).foreach { actual =>
           checkAssignable(expected, actual, None, parents, other.loc, what)
+          if adviseOptional then checkOptionalIntoRequired(expected, actual, other, other.loc, what)
         }
   end checkEditedValueFits
 
@@ -13040,7 +13087,11 @@ case class ValidationPass(
         validateEditedCollection(
           av.collection, "'appending'", "appended to", parents, lets, elements
         ).foreach { elemType =>
-          checkEditedValueFits(elemType, av.element, "The element", parents, lets, elements)
+          checkEditedValueFits(
+            elemType, av.element, "The element",
+            s"the element appended to '${av.collection.format}'", parents, lets, elements,
+            adviseOptional = true
+          )
         }
       case rv: RemovingValue =>
         validateValue(rv.value, parents, lets, elements)
@@ -13049,7 +13100,10 @@ case class ValidationPass(
         ).foreach { elemType =>
           rv.key match
             case None =>
-              checkEditedValueFits(elemType, rv.value, "The element", parents, lets, elements)
+              checkEditedValueFits(
+                elemType, rv.value, "The element",
+                s"the element removed from '${rv.collection.format}'", parents, lets, elements
+              )
             case Some(k) =>
               val fields: Option[Seq[Field]] = aliasFreeTypeExpr(elemType) match
                 case agg: AggregateTypeExpression => Some(agg.fields)
@@ -13057,7 +13111,9 @@ case class ValidationPass(
               fields.flatMap(_.find(_.id.value == k.value)) match
                 case Some(field) =>
                   checkEditedValueFits(
-                    field.typeEx, rv.value, s"Key '${k.value}'", parents, lets, elements
+                    field.typeEx, rv.value, s"Key '${k.value}'",
+                    s"key field '${k.value}' of the elements of '${rv.collection.format}'",
+                    parents, lets, elements
                   )
                 case None =>
                   // The same shape as the `remove ... where` statement's message.
@@ -13706,7 +13762,12 @@ case class ValidationPass(
         arg.value match
           case pv: PromptValue => checkPromptAscription(pv, Some(field.typeEx))
           case _               => ()
-        field.typeEx match
+        // Whether the NAMED comparison below reported. When it did, the type-expression checks
+        // after it do not add a second message for the same mistake (2026-12-05): a `Receipt` for
+        // a field typed `Receipts` (a `Receipt+`) is one `value-argument-type-mismatch`, not that
+        // plus `value-element-for-collection` (and the optional-for-required Advisory for a
+        // `Receipt?`) -- the same precedence `set` and `return` already give the identity check.
+        val namedMismatch: Boolean = field.typeEx match
           case ate: AliasedTypeExpression =>
             val expected = resolution.refMap.definitionOf[Type](ate.pathId)
             val actual = valueType(arg.value, parents, lets, elements)
@@ -13719,8 +13780,9 @@ case class ValidationPass(
                   suggestion = s"Supply a value of type ${e.identify} for '${field.id.value}'.",
                   ruleId = Some(RuleId.ArgumentTypeMismatch)
                 )
-              case _ => ()
-          case _ => ()
+                true
+              case _ => false
+          case _ => false
         // Every argument is type-checked against the field it supplies, WHATEVER the field's type
         // (riddl-generator, 2026-08-24, for constructors; BACKLOG [1.30], 2026-11-20, for calls,
         // `create` and `terminate`, whose predefined-type parameters took any value until then).
@@ -13738,8 +13800,9 @@ case class ValidationPass(
             checkLiteralConformance(other, field.typeEx)
             valueTypeExpr(other, parents, lets, elements).foreach { actual =>
               checkAssignable(field.typeEx, actual, declaredIn, parents, other.loc, what)
-              checkOptionalIntoRequired(field.typeEx, actual, other, other.loc, what)
-              checkElementForCollection(field.typeEx, actual, other, other.loc, what)
+              if !namedMismatch &&
+                !checkElementForCollection(field.typeEx, actual, other, other.loc, what)
+              then checkOptionalIntoRequired(field.typeEx, actual, other, other.loc, what)
             }
         end match
       }
@@ -14018,8 +14081,8 @@ case class ValidationPass(
           a <- valueTypeExpr(ps.value, parents, lets, elements)
         do
           checkAssignable(e, a, None, parents, ps.loc, "'put' value")
-          checkOptionalIntoRequired(e, a, ps.value, ps.loc, "The 'put' value")
-          checkElementForCollection(e, a, ps.value, ps.loc, "The 'put' value")
+          if !checkElementForCollection(e, a, ps.value, ps.loc, "The 'put' value") then
+            checkOptionalIntoRequired(e, a, ps.value, ps.loc, "The 'put' value")
     }
   end validatePut
 
@@ -14072,8 +14135,8 @@ case class ValidationPass(
           a <- valueTypeExpr(rs.value, parents, lets, elements)
         do
           checkAssignable(e, a, None, parents, rs.loc, "'return' value")
-          checkOptionalIntoRequired(e, a, rs.value, rs.loc, "The 'return' value")
-          checkElementForCollection(e, a, rs.value, rs.loc, "The 'return' value")
+          if !checkElementForCollection(e, a, rs.value, rs.loc, "The 'return' value") then
+            checkOptionalIntoRequired(e, a, rs.value, rs.loc, "The 'return' value")
     }
   end validateReturn
 
@@ -14675,7 +14738,9 @@ case class ValidationPass(
               for
                 f <- resolution.refMap.definitionOf[Field](fr.pathId)
                 a <- valueTypeExpr(v, parents, lets, elements)
-              do checkElementForCollection(f.typeEx, a, v, ss.loc, s"'set ${ss.field.format}'")
+              do
+                // No optional-for-required Advisory follows here, so the answer is not needed.
+                val _ = checkElementForCollection(f.typeEx, a, v, ss.loc, s"'set ${ss.field.format}'")
             case _ => ()
         case ls: LogStatement =>
           validateValue(ls.value, parents, lets, elements) // B7

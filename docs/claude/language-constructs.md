@@ -1021,12 +1021,19 @@ build a `Receipt+` as "the receipts so far plus this one"); spec
   `element` because `value` is the tag key; `key` is written only for the keyed form. Two
   `JSON_COVERAGE.md` rows.
 - **Typing** (`appendedResultType`/`removedResultType`, read through names). The source must be
-  `T*`, `T+` or `T{n,m}`; `T?` is not a collection (`value-not-a-collection`, via
-  `validateOverCollection`, reported once), and a Mapping is refused with a message pointing to
-  `m at k`. The element must be assignable to `T`; a keyed removing must name a field of the
-  element record (`stmt-collection-key-not-a-field`, the statement's message shape) and its value
-  must fit that field. Element and key-value LITERALS go through the literal judges like every
-  other typed position (`checkEditedValueFits`). Result cardinality: **appending** `T*`/`T+` →
+  `T*`, `T+` or `T{n,m}` (`isEditableCollection`, narrowed 2026-12-05 after the final review
+  found sets, sequences, graphs, tables and replicas admitted): `T?` is not a collection
+  (`value-not-a-collection`, via `validateOverCollection`, reported once); a Mapping is refused
+  with a message pointing to `m at k`; every other collection kind is refused, same id, saying
+  only `T*`/`T+`/`T{n,m}` can be edited. The two result-type functions THROW on anything else.
+  A bare `empty` source is `value-empty-untyped` — the source position supplies no type, and
+  typing it from the element would be inference from usage — so "no elements yet" is
+  `empty T` with `T` a collection type name. The element must be assignable to `T`; a keyed
+  removing must name a field of the element record (`stmt-collection-key-not-a-field`, the
+  statement's message shape) and its value must fit that field. Element and key-value LITERALS
+  go through the literal judges like every other typed position (`checkEditedValueFits`), an
+  `empty` element or key value through `checkEmptyFits` (`value-empty-not-allowed`), and an
+  optional APPENDED element draws the optional-for-required Advisory. Result cardinality: **appending** `T*`/`T+` →
   `T+`, `T{n,m}` → `T{max(n,1), m+1}` (an open maximum stays open) — which is what lets a
   `Receipt*` partial fill a `Receipt+` field; **removing**, both forms, `T*`/`T+` → `T*`,
   `T{n,m}` → `T{0,m}`. A source that is not an editable collection gives NO type, so the
@@ -1038,7 +1045,11 @@ build a `Receipt+` as "the receipts so far plus this one"); spec
   `return`'s type-expression fallback and a `set` of an INLINE-typed field. A named-alias
   `set`/`let`/`return` is already refused by identity, so it is not called there. Silent for
   `empty`, `prompt(…)`, a value already a collection, a Mapping, and an element of the wrong
-  type (left to `value-type-mismatch`). The suggestion names `appending x to <collection>`.
+  type (left to `value-type-mismatch`). The suggestion names `appending x to <collection>` and
+  `appending x to empty <CollectionType>`. One mistake, one message (2026-12-05): when it fires,
+  the optional-for-required Advisory is not added; and a constructor/call/`create`/`terminate`
+  argument whose field is typed by a collection NAME is refused by the identity check
+  (`value-argument-type-mismatch`) alone, the precedence `set` and `return` already had.
 - **Declined.** `let c: type Receipt+` — a `let`'s type is already a type NAME (CM §0.3 rule 6,
   [1.26]); write `type Receipts is Receipt+`. `append`/`remove` statements on a `let` local — a
   `let` is a binding, not a variable, and the value forms make mutation unnecessary.

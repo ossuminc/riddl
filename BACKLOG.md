@@ -451,6 +451,22 @@ task files, so they were NOT physically reshuffled; this index carries the order
   Build/CI), or state shared through the corpus checkout, which this test writes `.bast` files
   into. 2.8.4 was shipped on Reid's ruling with this open (2026-11-23).
 
+- **[1.39]** **A bare `empty` as the collection of an OLDER collection form is untyped and
+  validates silently.** `count of empty`, `each of empty as e …`, `sum of empty …`, `one of
+  empty …` and `all`/`any`/`none of empty …` all reach `validateOverCollection`
+  (`ValidationPass.scala`), whose "untypable: reported by `validateValue`" comment is false for a
+  bare `empty`: `validateValue` never calls `reportUntypedEmpty`, so no type is known, nothing is
+  reported, and a predicate or projection over the elements is never typed. It breaks CM §0.3
+  rule 6 / [1.26] ("where no position supplies a type it must be written `empty T`").
+  **Evidence:** the 2026-12-05 final review's probe `let c5 = count of empty` validated with 0
+  errors (re-checked with the staged tree riddlc the same day).
+  **Wanted:** move the `reportUntypedEmpty(collection, …)` call into `validateOverCollection`
+  itself, so every form over a collection refuses it as `value-empty-untyped`. The new
+  `appending`/`removing` forms already do this (in `validateEditedCollection`, 2026-12-05); that
+  call would then become redundant there.
+  **Not landed because** it changes pre-existing forms: it needs a riddl-models corpus census
+  (every entry point, before vs after) and Reid's ok before it lands.
+
 - **[1.35]** **NEEDS A RULING — a state collection has no element update.** From
   riddl-models' collection-map task (2026-11-21, "related"). `KitchenTicket`'s fold wanted
   `ticketItems[id].ticketItemReady = true`. `set` replaces a whole field,
