@@ -19,8 +19,9 @@ authoritative). Ask `git` for branch, tree and unpushed span — never trust a w
   37**. Published to GitHub Packages; npm and the native/Homebrew artifacts come from the
   release workflows, which `gh run list` will show.
 - **MiMa baseline is 2.8.0.** The 2.8.0 gate ran clean against 2.7.0 on all six modules.
-- **`../bin/riddlc` and ivy are exactly `2.8.0`**, staged from the tag via
-  `scripts/publish-and-stage.sh`. The local binary links `openssl@4`; that is fine here.
+- **`../bin/riddlc` and ivy are `2.8.6-12-832a4388`** (2026-12-05), staged
+  together via `scripts/publish-and-stage.sh`. The local binary links `openssl@4`; that is
+  fine here.
 - **riddl 2.8.0 upgrade tasks are filed** (`upgrade-riddl-2.8.0.md`) in synapify,
   riddl-generator, riddl-models and ossum.tech. riddl-idea-plugin, riddl-vscode and ossum.ai
   still had their 2.6.0 task pending, so it got a "target 2.8.0 instead" addendum.
@@ -109,6 +110,22 @@ riddl-models and ossum.tech.
 key-value checks first went only through `checkAssignable`, whose numeric
 assignability is loose by design, so `appending 1.5 to` an `Integer*`
 validated. They now use the literal judges every other typed position uses.
+
+**Final review (2026-12-05, `faf0ce9b2`)** found four more, all fixed:
+- a bare `empty` source (`appending x to empty`) was untyped and silent.
+  It is `value-empty-untyped` now; write `empty <T* name>`. The same hole
+  in the OLDER collection forms predates this work: BACKLOG [1.39].
+- an `empty` element or key went unjudged;
+- a named-collection argument drew two Errors for one mistake;
+- sources were wider than the spec: a set, sequence, graph, table or
+  replica was accepted, so a fixed 3x3 table took an append and kept its
+  type. Narrowed to `T*`/`T+`/`T{n,m}` (`value-not-a-collection`).
+  Widening is open to Reid, and would need set/sequence semantics in the
+  CM first.
+
+Then: `pendingModels` emptied (`832a43887`, 190/0/0), and riddlc restaged
+together with publishLocal at `2.8.6-12-832a4388`. The four riddl-models
+projector-set models validate at 0/0 on it; that task is in `task/done/`.
 
 ## 2026-11-24 — nested state reads, prose values, and a projector's `set`
 
