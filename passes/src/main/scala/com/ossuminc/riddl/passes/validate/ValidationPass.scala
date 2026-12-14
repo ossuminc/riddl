@@ -14552,6 +14552,15 @@ case class ValidationPass(
       case _                                         => false
     }
 
+  /** Walk one statement LIST in order, threading the lexical scope (`let`s, `foreach` elements),
+    * the empty-guard narrowing and the per-list trackers (`morph`, `forward`) through it.
+    *
+    * This is the driver only. What each statement kind checks lives in a `check*Scope` helper
+    * below, split out 2026-12-14 because the single method had grown past scoverage's 3000-node
+    * instrumentation limit (which `-Werror` turns into a build failure). The order of operations
+    * per statement is unchanged: the post-`forward` checks, the instance-effect ban, the per-kind
+    * helper, then the scope and narrowing updates.
+    */
   private def checkStatementScopes(
     stmts: Seq[Statement],
     inScopeLets: Seq[LetStatement],
@@ -14585,37 +14594,7 @@ case class ValidationPass(
     // says nothing about the other.
     var forwardedAt: Option[At] = None
     stmts.foreach { stmt =>
-      forwardedAt.foreach { fLoc =>
-        stmt match
-          case y: YieldStatement =>
-            messages.addError(
-              y.loc,
-              "'yield' after a 'forward' in the same clause: the response was delegated, so this " +
-                "clause cannot also produce it",
-              suggestion = s"Remove the 'yield', or remove the 'forward' at ${fLoc.format}. " +
-                "Exactly one of them answers for this message.",
-              ruleId = Some(RuleId.YieldAfterForward)
-            )
-          case r: ReplyStatement =>
-            messages.addError(
-              r.loc,
-              "'reply' after a 'forward' in the same clause: the response was delegated, so this " +
-                "clause cannot also produce it",
-              suggestion = s"Remove the 'reply', or remove the 'forward' at ${fLoc.format}. " +
-                "Exactly one of them answers for this message.",
-              ruleId = Some(RuleId.ReplyAfterForward)
-            )
-          case _: SendStatement | _: TellStatement =>
-            messages.addStyle(
-              stmt.loc,
-              "a 'forward' should generally be the last statement in its clause; transmitting " +
-                "again after delegating is legal but usually unintended",
-              suggestion = s"Move the 'forward' at ${fLoc.format} after this statement, unless " +
-                "transmitting after delegating is deliberate.",
-              ruleId = Some(RuleId.ForwardNotLast)
-            )
-          case _ => ()
-      }
+      forwardedAt.foreach(fLoc => checkAfterForward(stmt, fLoc))
       stmt match
         case f: ForwardStatement => if forwardedAt.isEmpty then forwardedAt = Some(f.loc)
         case _                   => ()
@@ -14628,383 +14607,31 @@ case class ValidationPass(
       checkInstanceEffectScope(stmt, parents)
       stmt match {
         case ls: LetStatement =>
-          // A54: validate the bound expression with the scope BEFORE this let (a let can't see itself),
-          // then check its type against a declared `let x: T = …`.
-          validateValue(ls.expression, parents, lets, elements)
-          checkLocalName(ls.identifier, "'let' local", parents) // A55
-          checkUnusedInitiateId(ls, stmts, parents) // Task 5
-          ls.typeRef.foreach { tr =>
-            val expected = resolution.refMap.definitionOf[Type](tr.pathId)
-            expected match
-              case Some(_) =>
-                checkValueType(
-                  expected,
-                  ls.expression,
-                  parents,
-                  lets,
-                  elements,
-                  ls.loc,
-                  s"'let ${ls.identifier.value}'"
-                )
-              case None =>
-                // Defect 2 (2026-08-15): a predefined type keyword (`Natural`, `Integer`, …) used as
-                // the ascription resolves to no `Type` Definition -- predefined types are deliberately
-                // never entered into the symbol table (see `PredefTypes.typeExpressionFor`'s doc) --
-                // so `checkValueType`'s Type-identity comparison has nothing to compare against and
-                // would otherwise silently skip the ascription entirely. Run the two checks that
-                // operate on a bare [[TypeExpression]] instead of a resolved [[Type]] -- the same
-                // ones `checkValueType`'s first match arm runs when a Type WAS found.
-                if tr.pathId.value.sizeIs == 1 then
-                  PredefTypes.typeExpressionFor(tr.pathId.value.head, tr.loc).foreach {
-                    expectedTe =>
-                      ls.expression match
-                        case nl: NumericLiteral => checkNumericLiteralConformance(nl, expectedTe)
-                        case ls: LiteralString =>
-                          checkStringLiteralConformance(ls, expectedTe)
-                          refuseStringFor(ls, expectedTe)
-                        case pv: PromptValue    => checkPromptAscription(pv, Some(expectedTe))
-                        case ev: EmptyValue =>
-                          checkEmptyFits(ev, expectedTe, s"'let ${ls.identifier.value}'",
-                            RuleId.EmptyNotAllowed)
-                        case _ => ()
-                  }
-          }
-          // A20: the ONE seam-CompletenessWarning site, per the ruling's conservative table. An
-          // unascribed `let x = prompt(…)` has NOTHING that supplies a type -- not a `let x: T`
-          // annotation, not a `prompt(…) as T` ascription -- so the hole is genuinely untyped. Every
-          // other position (a `let` WITH either half present, `set`, a constructor argument, `when`,
-          // …) stays silent: "we have not wired this position" is not the same fact as "the
-          // language cannot type it", and this is the single position the corpus measurement (0 of
-          // 288 uses) showed was actually unascribed in the wild.
-          if ls.typeRef.isEmpty then reportUntypedEmpty(ls.expression, s"'let ${ls.identifier.value}'")
-          if ls.typeRef.isEmpty then
-            ls.expression match
-              case pv: PromptValue if pv.ascribedType.isEmpty =>
-                messages.addCompleteness(
-                  pv.loc,
-                  s"'let ${ls.identifier.value}' binds an untyped 'prompt(…)' with no type anywhere " +
-                    "to check it against",
-                  suggestion = "Add a type: 'let " + ls.identifier.value +
-                    ": T = prompt(…)', or ascribe the hole itself: 'prompt(…) as T'.",
-                  ruleId = Some(RuleId.UntypedPromptSeam)
-                )
-              case _ => ()
+          checkLetScope(ls, stmts, parents, lets, elements)
           lets = lets :+ ls
           elements = elements - ls.identifier.value
         case ss: SetStatement =>
-          if !morphed then checkSetStateIsCurrent(ss, parents)
-          // A54: validate the value expression, then check it against the target field/state type.
-          validateValue(ss.value, parents, lets, elements)
-          val expected: Option[Type] = ss.field match
-            case fr: FieldRef =>
-              resolution.refMap.definitionOf[Field](fr.pathId).flatMap { f =>
-                f.typeEx match
-                  case ate: AliasedTypeExpression =>
-                    resolution.refMap.definitionOf[Type](ate.pathId)
-                  case _ => None
-              }
-            case sr: StateRef =>
-              resolution.refMap
-                .definitionOf[State](sr.pathId)
-                .flatMap(st => resolution.refMap.definitionOf[Type](st.typ.pathId))
-          checkValueType(
-            expected,
-            ss.value,
-            parents,
-            lets,
-            elements,
-            ss.loc,
-            s"'set ${ss.field.format}'"
-          )
-          // A field typed INLINE (`note: String?`) names no Type, so `checkValueType` above had
-          // nothing to check a bare `empty` against; the field's own type expression is the
-          // position's type (BACKLOG [1.26]).
-          (ss.value, ss.field) match
-            case (ev: EmptyValue, fr: FieldRef) if expected.isEmpty =>
-              resolution.refMap.definitionOf[Field](fr.pathId).foreach { f =>
-                checkEmptyFits(ev, f.typeEx, f.identify, RuleId.EmptyNotAllowed)
-              }
-            // Same gap for a string literal (synapify, 2026-11-24): `total: Number` names no
-            // Type, so `set field total to "12"` was never judged.
-            case (lit: LiteralString, fr: FieldRef) if expected.isEmpty =>
-              resolution.refMap.definitionOf[Field](fr.pathId).foreach { f =>
-                checkStringLiteralConformance(lit, f.typeEx)
-                refuseStringFor(lit, f.typeEx)
-              }
-            // A bare element into an INLINE-typed collection field (`plus: T+`). A field typed by
-            // NAME was compared by identity in `checkValueType` above, which already refuses a
-            // `T` for a `Ts`, so asking here too would report one mistake twice.
-            case (v, fr: FieldRef) if expected.isEmpty =>
-              for
-                f <- resolution.refMap.definitionOf[Field](fr.pathId)
-                a <- valueTypeExpr(v, parents, lets, elements)
-              do
-                // No optional-for-required Advisory follows here, so the answer is not needed.
-                val _ = checkElementForCollection(f.typeEx, a, v, ss.loc, s"'set ${ss.field.format}'")
-            case _ => ()
+          checkSetScope(ss, morphed, parents, lets, elements)
         case ls: LogStatement =>
           validateValue(ls.value, parents, lets, elements) // B7
           reportUntypedEmpty(ls.value, "'log'") // [1.26]: `log` supplies no type
-        // B2 (2026-09-22): the storage statements. The value is checked against the table's
-        // stored record; a `where`/`set` is evaluated in the ROW scope -- the table record's
-        // fields, threaded through `elements` exactly as a `foreach` element is, so a row field
-        // SHADOWS a same-named message field.
-        case ss: StoreStatement =>
-          validateValue(ss.value, parents, lets, elements)
-          checkStoredValue(ss.value, ss.table, "store", parents, lets, elements)
-        case us: UpsertStatement =>
-          validateValue(us.value, parents, lets, elements)
-          checkStoredValue(us.value, us.table, "upsert", parents, lets, elements)
-          checkUpsertHasKey(us, parents)
-        case us: UpdateStatement =>
-          checkTable(us.table, parents)
-          val row = rowScope(us.table, parents)
-          us.assignments.foreach { case (field, v) =>
-            validateValue(v, parents, lets, elements ++ row)
-            checkUpdateAssignment(us.table, field, v, parents, lets, elements ++ row)
-          }
-          validateValue(us.where, parents, lets, elements ++ row)
-          checkBooleanOperand(us.where, "'where'", parents, lets, elements ++ row)
-        case ds: DeleteStatement =>
-          checkTable(ds.table, parents)
-          val row = rowScope(ds.table, parents)
-          validateValue(ds.where, parents, lets, elements ++ row)
-          checkBooleanOperand(ds.where, "'where'", parents, lets, elements ++ row)
-        case cs: CollectionStatement =>
-          // The value is typed against the ELEMENT type (by value) or the key field's type (keyed),
-          // through the same `checkValueType` a `set` uses -- so, like `set`, a predefined element
-          // type is unchecked and a named one is.
-          validateValue(cs.value, parents, lets, elements)
-          val expected: Option[Type] =
-            resolution.refMap.definitionOf[Field](cs.field.pathId).flatMap { f =>
-              collectionElementType(f.typeEx).flatMap { elementTE =>
-                val element: Option[Type] = elementTE match
-                  case ate: AliasedTypeExpression => resolution.refMap.definitionOf[Type](ate.pathId)
-                  case _                          => None
-                cs match
-                  case RemoveStatement(_, _, _, Some(key)) =>
-                    element.flatMap(_.typEx match
-                      case agg: AggregateTypeExpression =>
-                        agg.fields.find(_.id.value == key.value).flatMap(_.typeEx match
-                          case kate: AliasedTypeExpression =>
-                            resolution.refMap.definitionOf[Type](kate.pathId)
-                          case _ => None)
-                      case _ => None)
-                  case _ => element
-              }
-            }
-          val what = cs match
-            case _: AppendStatement => s"'append ... to ${cs.field.format}'"
-            case _: RemoveStatement => s"'remove ... from ${cs.field.format}'"
-          checkValueType(expected, cs.value, parents, lets, elements, cs.loc, what)
-          // As for `set`: an element or key typed inline names no Type, so check a bare `empty`
-          // against the type expression itself (BACKLOG [1.26]).
-          cs.value match
-            case ev: EmptyValue if expected.isEmpty =>
-              resolution.refMap.definitionOf[Field](cs.field.pathId).foreach { f =>
-                collectionElementType(f.typeEx).foreach { elementTE =>
-                  val positionTE: Option[TypeExpression] = cs match
-                    case RemoveStatement(_, _, _, Some(key)) =>
-                      aggregateFieldsOf(elementTE).find(_.id.value == key.value).map(_.typeEx)
-                    case _ => Some(elementTE)
-                  positionTE.foreach(te => checkEmptyFits(ev, te, what, RuleId.EmptyNotAllowed))
-                }
-              }
-            case _ => ()
-        case s: SendStatement =>
-          s.msg match
-            case c: Constructor => validateValue(c, parents, lets, elements)
-            // A56/message-value-source: a bare operand needs the threaded `let`/element scope
-            // `checkMessageOperandSource` resolves it against — unavailable in `validateStatement`.
-            case vr: ValueRef   => checkMessageOperandSource(vr, "send", parents, lets, elements)
-            case mr: MessageRef => checkBareMessageOperand(mr, "send") // Task 4
-          recordDeliverableType(s, s.msg, parents, lets, elements)
-          checkTransmittedPortletType(s.loc, s.msg, s.portlet, parents, lets, elements)
-          // `send ... at <instant>` (2026-09-07). Deliberately UNCHANGED by the instant: A23's effect
-          // set (a scheduled send is still a transmission, not a local state change), the discharge
-          // rules (a `send` has not settled `yields` since rc.19, scheduled or not), A6 reachability
-          // (the channel must exist now; only the delivery is later), outlet ownership and portlet
-          // typing above.
-          s.at.foreach { instant =>
-            validateValue(instant, parents, lets, elements)
-            checkSendAtInstant(s, instant, parents, lets, elements)
-          }
-          // `send ... every <period> [starting at <instant>]` (Reid, 2026-11-19). Running a
-          // recurring send registers a timer, so it may run only ONCE per instance: in `on init`.
-          // Anywhere else every handled message would add another recurrence. Everything else about
-          // the send -- A6 reachability, outlet ownership, portlet typing, A23 -- is unchanged.
-          s.every.foreach { r =>
-            if !parents.exists(_.isInstanceOf[OnInitializationClause]) then
-              messages.addError(
-                s.loc,
-                s"'send ${s.msg.format}' recurs ('${r.format}') outside 'on init'; each time it " +
-                  "ran it would register another recurrence",
-                suggestion =
-                  "Move the recurring send into the processor's 'on init' clause, or use an " +
-                    "'on every <period>' clause, which fires once per period with no message.",
-                ruleId = Some(RuleId.SendEveryNotInInit)
-              )
-            r.period match
-              case _: CalendarPeriodLiteral => () // [1.32]: `checkRecurrencePeriod` reports it once
-              case p                        => validateValue(p, parents, lets, elements)
-            checkRecurrencePeriod(
-              r.period,
-              s"The period of 'send ${s.msg.format}'",
-              parents,
-              lets,
-              elements,
-              RuleId.SendEveryNotDuration
-            )
-            r.starting.foreach { instant =>
-              validateValue(instant, parents, lets, elements)
-              checkSendAtInstant(s, instant, parents, lets, elements, "starting at")
-            }
-          }
-        case s: ForwardStatement =>
-          s.msg match
-            case c: Constructor => validateValue(c, parents, lets, elements)
-            case vr: ValueRef   => checkMessageOperandSource(vr, "forward", parents, lets, elements)
-            case mr: MessageRef => checkBareMessageOperand(mr, "forward")
-          recordDeliverableType(s, s.msg, parents, lets, elements)
-          checkForward(s, parents, lets, elements)
-          // A `forward` is still a transmission, so rc.18's portlet-admits rule applies unchanged
-          // -- but only to the portlet shape; a processor target has no single declared type.
-          s.target match
-            case portlet: PortletRef[?] =>
-              checkTransmittedPortletType(s.loc, s.msg, portlet, parents, lets, elements)
-            case _: ProcessorRef[?] => ()
-        case s: TellStatement =>
-          s.msg match
-            case c: Constructor => validateValue(c, parents, lets, elements)
-            case vr: ValueRef   => checkMessageOperandSource(vr, "tell", parents, lets, elements)
-            case mr: MessageRef => checkBareMessageOperand(mr, "tell") // Task 4
-          recordDeliverableType(s, s.msg, parents, lets, elements)
-          // A70/instance-identity task 6: reached at ANY depth (this function is the single entry
-          // point invoked at every container root AND recursively for when/match/foreach bodies) --
-          // mirrors checkTerminate's reachability, immediately below.
-          checkTellTargetValue(s, parents, lets, elements)
-          checkTellAddressing(s, parents, lets, elements)
-          checkTellIsolation(s, parents, lets, elements)
-        // Task 2: the `case _ => ()` these three carried is now ENUMERATED. It was correct while the
-        // operand could only be a MessageRef; the moment a ValueRef became legal it would have
-        // silently accepted `yield garbage` -- the exact shape of fall-through this repo forbids.
-        case s: YieldStatement =>
-          s.msg match
-            case c: Constructor =>
-              validateValue(c, parents, lets, elements)
-              checkYieldArgumentPrompts(c, parents)
-            case vr: ValueRef   => checkMessageOperandSource(vr, "yield", parents, lets, elements)
-            case mr: MessageRef => checkBareMessageOperand(mr, "yield") // Task 4
-          recordDeliverableType(s, s.msg, parents, lets, elements) // [1.2]
-        // Mirrors YieldStatement, immediately above: `validateStatement`'s ReplyStatement case
-        // claims "a Constructor is validated in checkStatementScopes", which was untrue until this
-        // arm existed -- a `reply result Foo(x = self.id)` Constructor argument reached NOTHING,
-        // found auditing `self`'s coverage (a self reference there was silently unchecked).
-        case s: ReplyStatement =>
-          recordDeliverableType(s, s.msg, parents, lets, elements) // [1.2]
-          s.msg match
-            case c: Constructor => validateValue(c, parents, lets, elements)
-            case vr: ValueRef   => checkMessageOperandSource(vr, "reply", parents, lets, elements)
-            case mr: MessageRef => checkBareMessageOperand(mr, "reply") // Task 4
-        case s: MorphStatement =>
-          s.value match
-            case c: Constructor => validateValue(c, parents, lets, elements)
-            // NOT checkMessageOperandSource: a morph carries the RECORD that types the target state
-            // (A9b), so demanding a command/event/query/result here would reject every correct use.
-            case vr: ValueRef => checkMorphOperandSource(vr, s, parents, lets, elements)
-            // Task 4: the record side of the same warning -- `morph … with record R` names R's TYPE.
-            case rr: RecordRef => checkBareMessageOperand(rr, "morph")
-        case fs: ForeachStatement =>
-          validateForeachCollection(fs, lets, elements, parents)
-          // Bind the loop's name(s) to their TYPES for the body's scope -- not merely the names.
-          // Without the types `line` resolves and `line.sku` does not, which is the whole point of
-          // iterating. An unresolvable collection still binds the names (to `Anything`), because the
-          // header's error is already reported and piling "unknown value reference" on top of it
-          // would blame the body for a defect above it.
-          val collType = foreachCollectionType(fs, lets, elements, parents)
-          val bindings = foreachBindings(fs, collType)
-          // A loop element SHADOWS a narrowed path that begins with its name.
-          val outerNarrowing = narrowedNonEmpty
-          narrowedNonEmpty = narrowedNonEmpty.filterNot(_.headOption.exists(bindings.contains))
-          checkStatementScopes(
-            fs.doStatements.toSeq.collect { case s: Statement => s },
-            lets,
-            parents,
-            elements ++ bindings
-          )
-          narrowedNonEmpty = outerNarrowing
-        case ws: WhenStatement =>
-          // A28: type-check a structured BooleanExpression condition (with in-scope `let` locals);
-          // the LiteralString/Identifier forms have no expression to check here. A17: a bare boolean
-          // ValueRef condition must resolve to a Boolean-typed value.
-          ws.condition match
-            case be: BooleanExpression => validateValue(be, parents, lets, elements)
-            case vr: ValueRef          => checkWhenValueRef(vr, parents, lets, elements) // A17
-            // A20: a `when` condition's position IMPLIES Boolean -- a constant expected type, not
-            // something threaded through call sites. This is the ruling's one MANDATORY wire.
-            // `checkPromptAscription` never WARNS on an absent ascription (only the `let`-no-
-            // ascription site does that, above), so an unascribed `when prompt(…)` -- 15 of them in
-            // the corpus -- stays silent with or without this arm; what this arm buys is
-            // CONTRADICTION detection: `when prompt(…) as Score` would otherwise fall to the
-            // catch-all below and silently accept an ascription that can never be a legal condition.
-            case pv: PromptValue =>
-              checkAscriptionIsName(pv)
-              checkPromptAscription(pv, Some(Bool(At.empty)))
-            case _               => ()
-          // The condition narrows each branch: what it proves when it holds, and when it fails.
-          val (whenTrue, whenFalse) = conditionNarrowing(ws.condition)
-          withNarrowed(whenTrue) {
-            checkStatementScopes(
-              ws.thenStatements.toSeq.collect { case s: Statement => s },
-              lets,
-              parents,
-              elements
-            )
-          }
-          withNarrowed(whenFalse) {
-            checkStatementScopes(
-              ws.elseStatements.toSeq.collect { case s: Statement => s },
-              lets,
-              parents,
-              elements
-            )
-          }
-        case rs: RequireStatement =>
-          // A28: type-check a structured BooleanExpression condition (with in-scope `let` locals);
-          // the LiteralString/InvariantRef forms are checked in validateStatement.
-          rs.condition match
-            case be: BooleanExpression => validateValue(be, parents, lets, elements)
-            case _                     => ()
-          // [1.13]: the `with` value is type-checked against what the invariant `requires`. Until
-          // now only its PRESENCE was checked (`checkRequireArgument`) plus a `prompt` ascription,
-          // so `require inv with someId` supplied an `Id(E)` where a `UUID` was wanted and nothing
-          // said so. Checked HERE rather than in `validateStatement` because `valueTypeExpr` needs
-          // the in-scope `let`s and `foreach` elements, which only this walk carries.
-          checkRequireArgumentType(rs, parents, lets, elements)
-          rs.argument.foreach(checkAscriptionIsName) // [1.26]: never reaches `validateValue`
-        case ms: MatchStatement =>
-          validateMatch(
-            ms,
-            parents,
-            lets,
-            elements
-          ) // A29: subject/pattern/guard resolution + type-compat + exhaustiveness
-          ms.cases.foreach { mc =>
-            checkStatementScopes(
-              mc.statements.toSeq.collect { case s: Statement => s },
-              lets,
-              parents,
-              elements
-            )
-          }
-          checkStatementScopes(
-            ms.default.toSeq.collect { case s: Statement => s },
-            lets,
-            parents,
-            elements
-          )
-        case ps: PutStatement    => validatePut(ps, parents, lets, elements)
-        case rs: ReturnStatement => validateReturn(rs, parents, lets, elements)
+        case ss: StoreStatement      => checkStorageScope(ss, parents, lets, elements)
+        case us: UpsertStatement     => checkStorageScope(us, parents, lets, elements)
+        case us: UpdateStatement     => checkStorageScope(us, parents, lets, elements)
+        case ds: DeleteStatement     => checkStorageScope(ds, parents, lets, elements)
+        case cs: CollectionStatement => checkCollectionStatementScope(cs, parents, lets, elements)
+        case s: SendStatement        => checkSendScope(s, parents, lets, elements)
+        case s: ForwardStatement     => checkForwardScope(s, parents, lets, elements)
+        case s: TellStatement        => checkTellScope(s, parents, lets, elements)
+        case s: YieldStatement       => checkYieldScope(s, parents, lets, elements)
+        case s: ReplyStatement       => checkReplyScope(s, parents, lets, elements)
+        case s: MorphStatement       => checkMorphScope(s, parents, lets, elements)
+        case fs: ForeachStatement    => checkForeachScope(fs, parents, lets, elements)
+        case ws: WhenStatement       => checkWhenScope(ws, parents, lets, elements)
+        case rs: RequireStatement    => checkRequireScope(rs, parents, lets, elements)
+        case ms: MatchStatement      => checkMatchScope(ms, parents, lets, elements)
+        case ps: PutStatement        => validatePut(ps, parents, lets, elements)
+        case rs: ReturnStatement     => validateReturn(rs, parents, lets, elements)
         // A70/instance-identity: reached at ANY depth (this function is the single entry point
         // invoked at every container root AND recursively for when/match/foreach bodies), which is
         // exactly what the nested-`terminate` regression test requires -- mirrors `checkInitiate`'s
@@ -15016,30 +14643,587 @@ case class ValidationPass(
       // including inside a `when`/`match` arm that may have run -- makes the enclosing state no
       // longer reliably current, so `checkSetStateIsCurrent` must stay quiet from here on.
       if containsMorph(stmt) then morphed = true
-      // Empty-guard narrowing for the REST of this list (Reid, 2026-11-20): a `require` that
-      // holds, and a `when` whose branch cannot fall through, both prove what follows them.
-      stmt match
-        case rs: RequireStatement => narrowedNonEmpty ++= conditionNarrowing(rs.condition)._1
-        case ws: WhenStatement if ws.elseStatements.isEmpty && endsBlock(ws.thenStatements) =>
-          narrowedNonEmpty ++= conditionNarrowing(ws.condition)._2
-        case ls: LetStatement => // a `let` SHADOWS a narrowed path that begins with its name
-          narrowedNonEmpty = narrowedNonEmpty.filterNot(_.headOption.contains(ls.identifier.value))
-        case _ => ()
-      // ... and FORGET what this statement may have made empty again. A morph replaces the STATE,
-      // so it forgets every path that is not headed by an immutable local -- a `let`, a `foreach`
-      // element, or the enclosing clause's message binding or parameters, none of which a morph
-      // can change (riddl-models' subscription-management: an `on init` parameter guarded, then
-      // a morph, then the parameter used).
-      if containsMorph(stmt) then
-        val locals = immutableLocalNames(parents, lets, elements)
-        narrowedNonEmpty = narrowedNonEmpty.filter(_.headOption.exists(locals.contains))
-      else
-        assignedPaths(stmt).foreach { p =>
-          narrowedNonEmpty = narrowedNonEmpty.filterNot(_.startsWith(p))
-        }
+      updateNarrowingAfter(stmt, parents, lets, elements)
     }
     narrowedNonEmpty = savedNarrowing
   end checkStatementScopes
+
+  /** A statement that follows a `forward` in the same list: producing the response is a
+    * contradiction, and transmitting again is legal but usually unintended.
+    */
+  private def checkAfterForward(stmt: Statement, fLoc: At): Unit =
+    stmt match
+      case y: YieldStatement =>
+        messages.addError(
+          y.loc,
+          "'yield' after a 'forward' in the same clause: the response was delegated, so this " +
+            "clause cannot also produce it",
+          suggestion = s"Remove the 'yield', or remove the 'forward' at ${fLoc.format}. " +
+            "Exactly one of them answers for this message.",
+          ruleId = Some(RuleId.YieldAfterForward)
+        )
+      case r: ReplyStatement =>
+        messages.addError(
+          r.loc,
+          "'reply' after a 'forward' in the same clause: the response was delegated, so this " +
+            "clause cannot also produce it",
+          suggestion = s"Remove the 'reply', or remove the 'forward' at ${fLoc.format}. " +
+            "Exactly one of them answers for this message.",
+          ruleId = Some(RuleId.ReplyAfterForward)
+        )
+      case _: SendStatement | _: TellStatement =>
+        messages.addStyle(
+          stmt.loc,
+          "a 'forward' should generally be the last statement in its clause; transmitting " +
+            "again after delegating is legal but usually unintended",
+          suggestion = s"Move the 'forward' at ${fLoc.format} after this statement, unless " +
+            "transmitting after delegating is deliberate.",
+          ruleId = Some(RuleId.ForwardNotLast)
+        )
+      case _ => ()
+  end checkAfterForward
+
+  /** `let`: checked with the scope BEFORE it (a let cannot see itself). The caller adds it to
+    * the scope afterwards.
+    */
+  private def checkLetScope(
+    ls: LetStatement,
+    stmts: Seq[Statement],
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    // A54: validate the bound expression with the scope BEFORE this let (a let can't see itself),
+    // then check its type against a declared `let x: T = …`.
+    validateValue(ls.expression, parents, lets, elements)
+    checkLocalName(ls.identifier, "'let' local", parents) // A55
+    checkUnusedInitiateId(ls, stmts, parents) // Task 5
+    ls.typeRef.foreach { tr =>
+      val expected = resolution.refMap.definitionOf[Type](tr.pathId)
+      expected match
+        case Some(_) =>
+          checkValueType(
+            expected,
+            ls.expression,
+            parents,
+            lets,
+            elements,
+            ls.loc,
+            s"'let ${ls.identifier.value}'"
+          )
+        case None => checkLetPredefinedAscription(ls, tr)
+    }
+    // A20: the ONE seam-CompletenessWarning site, per the ruling's conservative table. An
+    // unascribed `let x = prompt(…)` has NOTHING that supplies a type -- not a `let x: T`
+    // annotation, not a `prompt(…) as T` ascription -- so the hole is genuinely untyped. Every
+    // other position (a `let` WITH either half present, `set`, a constructor argument, `when`,
+    // …) stays silent: "we have not wired this position" is not the same fact as "the
+    // language cannot type it", and this is the single position the corpus measurement (0 of
+    // 288 uses) showed was actually unascribed in the wild.
+    if ls.typeRef.isEmpty then reportUntypedEmpty(ls.expression, s"'let ${ls.identifier.value}'")
+    if ls.typeRef.isEmpty then
+      ls.expression match
+        case pv: PromptValue if pv.ascribedType.isEmpty =>
+          messages.addCompleteness(
+            pv.loc,
+            s"'let ${ls.identifier.value}' binds an untyped 'prompt(…)' with no type anywhere " +
+              "to check it against",
+            suggestion = "Add a type: 'let " + ls.identifier.value +
+              ": T = prompt(…)', or ascribe the hole itself: 'prompt(…) as T'.",
+            ruleId = Some(RuleId.UntypedPromptSeam)
+          )
+        case _ => ()
+  end checkLetScope
+
+  /** A `let x: T` whose `T` resolved to no `Type` definition. */
+  private def checkLetPredefinedAscription(ls: LetStatement, tr: TypeRef): Unit =
+    // Defect 2 (2026-08-15): a predefined type keyword (`Natural`, `Integer`, …) used as
+    // the ascription resolves to no `Type` Definition -- predefined types are deliberately
+    // never entered into the symbol table (see `PredefTypes.typeExpressionFor`'s doc) --
+    // so `checkValueType`'s Type-identity comparison has nothing to compare against and
+    // would otherwise silently skip the ascription entirely. Run the two checks that
+    // operate on a bare [[TypeExpression]] instead of a resolved [[Type]] -- the same
+    // ones `checkValueType`'s first match arm runs when a Type WAS found.
+    if tr.pathId.value.sizeIs == 1 then
+      PredefTypes.typeExpressionFor(tr.pathId.value.head, tr.loc).foreach { expectedTe =>
+        ls.expression match
+          case nl: NumericLiteral => checkNumericLiteralConformance(nl, expectedTe)
+          case lit: LiteralString =>
+            checkStringLiteralConformance(lit, expectedTe)
+            refuseStringFor(lit, expectedTe)
+          case pv: PromptValue => checkPromptAscription(pv, Some(expectedTe))
+          case ev: EmptyValue =>
+            checkEmptyFits(ev, expectedTe, s"'let ${ls.identifier.value}'", RuleId.EmptyNotAllowed)
+          case _ => ()
+      }
+  end checkLetPredefinedAscription
+
+  /** `set`: the value against the target field's or state's type. */
+  private def checkSetScope(
+    ss: SetStatement,
+    morphed: Boolean,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    if !morphed then checkSetStateIsCurrent(ss, parents)
+    // A54: validate the value expression, then check it against the target field/state type.
+    validateValue(ss.value, parents, lets, elements)
+    val expected: Option[Type] = ss.field match
+      case fr: FieldRef =>
+        resolution.refMap.definitionOf[Field](fr.pathId).flatMap { f =>
+          f.typeEx match
+            case ate: AliasedTypeExpression =>
+              resolution.refMap.definitionOf[Type](ate.pathId)
+            case _ => None
+        }
+      case sr: StateRef =>
+        resolution.refMap
+          .definitionOf[State](sr.pathId)
+          .flatMap(st => resolution.refMap.definitionOf[Type](st.typ.pathId))
+    checkValueType(
+      expected,
+      ss.value,
+      parents,
+      lets,
+      elements,
+      ss.loc,
+      s"'set ${ss.field.format}'"
+    )
+    if expected.isEmpty then checkSetInlineFieldValue(ss, parents, lets, elements)
+  end checkSetScope
+
+  /** `set` of a field typed INLINE, which names no Type for `checkValueType` to compare against. */
+  private def checkSetInlineFieldValue(
+    ss: SetStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    // A field typed INLINE (`note: String?`) names no Type, so `checkValueType` above had
+    // nothing to check a bare `empty` against; the field's own type expression is the
+    // position's type (BACKLOG [1.26]).
+    (ss.value, ss.field) match
+      case (ev: EmptyValue, fr: FieldRef) =>
+        resolution.refMap.definitionOf[Field](fr.pathId).foreach { f =>
+          checkEmptyFits(ev, f.typeEx, f.identify, RuleId.EmptyNotAllowed)
+        }
+      // Same gap for a string literal (synapify, 2026-11-24): `total: Number` names no
+      // Type, so `set field total to "12"` was never judged.
+      case (lit: LiteralString, fr: FieldRef) =>
+        resolution.refMap.definitionOf[Field](fr.pathId).foreach { f =>
+          checkStringLiteralConformance(lit, f.typeEx)
+          refuseStringFor(lit, f.typeEx)
+        }
+      // A bare element into an INLINE-typed collection field (`plus: T+`). A field typed by
+      // NAME was compared by identity in `checkValueType` above, which already refuses a
+      // `T` for a `Ts`, so asking here too would report one mistake twice.
+      case (v, fr: FieldRef) =>
+        for
+          f <- resolution.refMap.definitionOf[Field](fr.pathId)
+          a <- valueTypeExpr(v, parents, lets, elements)
+        do
+          // No optional-for-required Advisory follows here, so the answer is not needed.
+          val _ = checkElementForCollection(f.typeEx, a, v, ss.loc, s"'set ${ss.field.format}'")
+      case _ => ()
+  end checkSetInlineFieldValue
+
+  /** B2 (2026-09-22): the storage statements. The value is checked against the table's stored
+    * record; a `where`/`set` is evaluated in the ROW scope -- the table record's fields, threaded
+    * through `elements` exactly as a `foreach` element is, so a row field SHADOWS a same-named
+    * message field.
+    */
+  private def checkStorageScope(
+    stmt: StoreStatement | UpsertStatement | UpdateStatement | DeleteStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    stmt match
+      case ss: StoreStatement =>
+        validateValue(ss.value, parents, lets, elements)
+        checkStoredValue(ss.value, ss.table, "store", parents, lets, elements)
+      case us: UpsertStatement =>
+        validateValue(us.value, parents, lets, elements)
+        checkStoredValue(us.value, us.table, "upsert", parents, lets, elements)
+        checkUpsertHasKey(us, parents)
+      case us: UpdateStatement =>
+        checkTable(us.table, parents)
+        val row = rowScope(us.table, parents)
+        us.assignments.foreach { case (field, v) =>
+          validateValue(v, parents, lets, elements ++ row)
+          checkUpdateAssignment(us.table, field, v, parents, lets, elements ++ row)
+        }
+        validateValue(us.where, parents, lets, elements ++ row)
+        checkBooleanOperand(us.where, "'where'", parents, lets, elements ++ row)
+      case ds: DeleteStatement =>
+        checkTable(ds.table, parents)
+        val row = rowScope(ds.table, parents)
+        validateValue(ds.where, parents, lets, elements ++ row)
+        checkBooleanOperand(ds.where, "'where'", parents, lets, elements ++ row)
+  end checkStorageScope
+
+  /** `append`/`remove`: the value against the collection's element type, or its key field's. */
+  private def checkCollectionStatementScope(
+    cs: CollectionStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    // The value is typed against the ELEMENT type (by value) or the key field's type (keyed),
+    // through the same `checkValueType` a `set` uses -- so, like `set`, a predefined element
+    // type is unchecked and a named one is.
+    validateValue(cs.value, parents, lets, elements)
+    val expected: Option[Type] =
+      resolution.refMap.definitionOf[Field](cs.field.pathId).flatMap { f =>
+        collectionElementType(f.typeEx).flatMap { elementTE =>
+          val element: Option[Type] = elementTE match
+            case ate: AliasedTypeExpression => resolution.refMap.definitionOf[Type](ate.pathId)
+            case _                          => None
+          cs match
+            case RemoveStatement(_, _, _, Some(key)) =>
+              element.flatMap(_.typEx match
+                case agg: AggregateTypeExpression =>
+                  agg.fields.find(_.id.value == key.value).flatMap(_.typeEx match
+                    case kate: AliasedTypeExpression =>
+                      resolution.refMap.definitionOf[Type](kate.pathId)
+                    case _ => None)
+                case _ => None)
+            case _ => element
+        }
+      }
+    val what = cs match
+      case _: AppendStatement => s"'append ... to ${cs.field.format}'"
+      case _: RemoveStatement => s"'remove ... from ${cs.field.format}'"
+    checkValueType(expected, cs.value, parents, lets, elements, cs.loc, what)
+    // As for `set`: an element or key typed inline names no Type, so check a bare `empty`
+    // against the type expression itself (BACKLOG [1.26]).
+    cs.value match
+      case ev: EmptyValue if expected.isEmpty =>
+        resolution.refMap.definitionOf[Field](cs.field.pathId).foreach { f =>
+          collectionElementType(f.typeEx).foreach { elementTE =>
+            val positionTE: Option[TypeExpression] = cs match
+              case RemoveStatement(_, _, _, Some(key)) =>
+                aggregateFieldsOf(elementTE).find(_.id.value == key.value).map(_.typeEx)
+              case _ => Some(elementTE)
+            positionTE.foreach(te => checkEmptyFits(ev, te, what, RuleId.EmptyNotAllowed))
+          }
+        }
+      case _ => ()
+  end checkCollectionStatementScope
+
+  /** `send`, including its scheduled (`at`) and recurring (`every`) forms. */
+  private def checkSendScope(
+    s: SendStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    s.msg match
+      case c: Constructor => validateValue(c, parents, lets, elements)
+      // A56/message-value-source: a bare operand needs the threaded `let`/element scope
+      // `checkMessageOperandSource` resolves it against — unavailable in `validateStatement`.
+      case vr: ValueRef   => checkMessageOperandSource(vr, "send", parents, lets, elements)
+      case mr: MessageRef => checkBareMessageOperand(mr, "send") // Task 4
+    recordDeliverableType(s, s.msg, parents, lets, elements)
+    checkTransmittedPortletType(s.loc, s.msg, s.portlet, parents, lets, elements)
+    // `send ... at <instant>` (2026-09-07). Deliberately UNCHANGED by the instant: A23's effect
+    // set (a scheduled send is still a transmission, not a local state change), the discharge
+    // rules (a `send` has not settled `yields` since rc.19, scheduled or not), A6 reachability
+    // (the channel must exist now; only the delivery is later), outlet ownership and portlet
+    // typing above.
+    s.at.foreach { instant =>
+      validateValue(instant, parents, lets, elements)
+      checkSendAtInstant(s, instant, parents, lets, elements)
+    }
+    s.every.foreach(r => checkSendRecurrence(s, r, parents, lets, elements))
+  end checkSendScope
+
+  /** `send ... every <period> [starting at <instant>]` (Reid, 2026-11-19). Running a recurring
+    * send registers a timer, so it may run only ONCE per instance: in `on init`. Anywhere else
+    * every handled message would add another recurrence. Everything else about the send -- A6
+    * reachability, outlet ownership, portlet typing, A23 -- is unchanged.
+    */
+  private def checkSendRecurrence(
+    s: SendStatement,
+    r: Recurrence,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    if !parents.exists(_.isInstanceOf[OnInitializationClause]) then
+      messages.addError(
+        s.loc,
+        s"'send ${s.msg.format}' recurs ('${r.format}') outside 'on init'; each time it " +
+          "ran it would register another recurrence",
+        suggestion =
+          "Move the recurring send into the processor's 'on init' clause, or use an " +
+            "'on every <period>' clause, which fires once per period with no message.",
+        ruleId = Some(RuleId.SendEveryNotInInit)
+      )
+    r.period match
+      case _: CalendarPeriodLiteral => () // [1.32]: `checkRecurrencePeriod` reports it once
+      case p                        => validateValue(p, parents, lets, elements)
+    checkRecurrencePeriod(
+      r.period,
+      s"The period of 'send ${s.msg.format}'",
+      parents,
+      lets,
+      elements,
+      RuleId.SendEveryNotDuration
+    )
+    r.starting.foreach { instant =>
+      validateValue(instant, parents, lets, elements)
+      checkSendAtInstant(s, instant, parents, lets, elements, "starting at")
+    }
+  end checkSendRecurrence
+
+  /** `forward`: its operand, its legality, and -- to a portlet -- the portlet's type. */
+  private def checkForwardScope(
+    s: ForwardStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    s.msg match
+      case c: Constructor => validateValue(c, parents, lets, elements)
+      case vr: ValueRef   => checkMessageOperandSource(vr, "forward", parents, lets, elements)
+      case mr: MessageRef => checkBareMessageOperand(mr, "forward")
+    recordDeliverableType(s, s.msg, parents, lets, elements)
+    checkForward(s, parents, lets, elements)
+    // A `forward` is still a transmission, so rc.18's portlet-admits rule applies unchanged
+    // -- but only to the portlet shape; a processor target has no single declared type.
+    s.target match
+      case portlet: PortletRef[?] =>
+        checkTransmittedPortletType(s.loc, s.msg, portlet, parents, lets, elements)
+      case _: ProcessorRef[?] => ()
+  end checkForwardScope
+
+  /** `tell`: its operand and its target's addressing and isolation. */
+  private def checkTellScope(
+    s: TellStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    s.msg match
+      case c: Constructor => validateValue(c, parents, lets, elements)
+      case vr: ValueRef   => checkMessageOperandSource(vr, "tell", parents, lets, elements)
+      case mr: MessageRef => checkBareMessageOperand(mr, "tell") // Task 4
+    recordDeliverableType(s, s.msg, parents, lets, elements)
+    // A70/instance-identity task 6: reached at ANY depth (`checkStatementScopes` is the single
+    // entry point invoked at every container root AND recursively for when/match/foreach bodies)
+    // -- mirrors checkTerminate's reachability.
+    checkTellTargetValue(s, parents, lets, elements)
+    checkTellAddressing(s, parents, lets, elements)
+    checkTellIsolation(s, parents, lets, elements)
+  end checkTellScope
+
+  /** `yield`. Task 2: the `case _ => ()` this carried is now ENUMERATED. It was correct while the
+    * operand could only be a MessageRef; the moment a ValueRef became legal it would have silently
+    * accepted `yield garbage` -- the exact shape of fall-through this repo forbids.
+    */
+  private def checkYieldScope(
+    s: YieldStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    s.msg match
+      case c: Constructor =>
+        validateValue(c, parents, lets, elements)
+        checkYieldArgumentPrompts(c, parents)
+      case vr: ValueRef   => checkMessageOperandSource(vr, "yield", parents, lets, elements)
+      case mr: MessageRef => checkBareMessageOperand(mr, "yield") // Task 4
+    recordDeliverableType(s, s.msg, parents, lets, elements) // [1.2]
+  end checkYieldScope
+
+  /** `reply`. Mirrors `yield`: `validateStatement`'s ReplyStatement case claims "a Constructor is
+    * validated in checkStatementScopes", which was untrue until this arm existed -- a `reply result
+    * Foo(x = self.id)` Constructor argument reached NOTHING, found auditing `self`'s coverage (a
+    * self reference there was silently unchecked).
+    */
+  private def checkReplyScope(
+    s: ReplyStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    recordDeliverableType(s, s.msg, parents, lets, elements) // [1.2]
+    s.msg match
+      case c: Constructor => validateValue(c, parents, lets, elements)
+      case vr: ValueRef   => checkMessageOperandSource(vr, "reply", parents, lets, elements)
+      case mr: MessageRef => checkBareMessageOperand(mr, "reply") // Task 4
+  end checkReplyScope
+
+  /** `morph`: its operand is the RECORD that types the target state. */
+  private def checkMorphScope(
+    s: MorphStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    s.value match
+      case c: Constructor => validateValue(c, parents, lets, elements)
+      // NOT checkMessageOperandSource: a morph carries the RECORD that types the target state
+      // (A9b), so demanding a command/event/query/result here would reject every correct use.
+      case vr: ValueRef => checkMorphOperandSource(vr, s, parents, lets, elements)
+      // Task 4: the record side of the same warning -- `morph … with record R` names R's TYPE.
+      case rr: RecordRef => checkBareMessageOperand(rr, "morph")
+  end checkMorphScope
+
+  /** `foreach`: the collection, then the body with the loop's names bound to their types. */
+  private def checkForeachScope(
+    fs: ForeachStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    validateForeachCollection(fs, lets, elements, parents)
+    // Bind the loop's name(s) to their TYPES for the body's scope -- not merely the names.
+    // Without the types `line` resolves and `line.sku` does not, which is the whole point of
+    // iterating. An unresolvable collection still binds the names (to `Anything`), because the
+    // header's error is already reported and piling "unknown value reference" on top of it
+    // would blame the body for a defect above it.
+    val collType = foreachCollectionType(fs, lets, elements, parents)
+    val bindings = foreachBindings(fs, collType)
+    // A loop element SHADOWS a narrowed path that begins with its name.
+    val outerNarrowing = narrowedNonEmpty
+    narrowedNonEmpty = narrowedNonEmpty.filterNot(_.headOption.exists(bindings.contains))
+    checkStatementScopes(
+      fs.doStatements.toSeq.collect { case s: Statement => s },
+      lets,
+      parents,
+      elements ++ bindings
+    )
+    narrowedNonEmpty = outerNarrowing
+  end checkForeachScope
+
+  /** `when`: the condition, then each branch under what the condition proves for it. */
+  private def checkWhenScope(
+    ws: WhenStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    // A28: type-check a structured BooleanExpression condition (with in-scope `let` locals);
+    // the LiteralString/Identifier forms have no expression to check here. A17: a bare boolean
+    // ValueRef condition must resolve to a Boolean-typed value.
+    ws.condition match
+      case be: BooleanExpression => validateValue(be, parents, lets, elements)
+      case vr: ValueRef          => checkWhenValueRef(vr, parents, lets, elements) // A17
+      // A20: a `when` condition's position IMPLIES Boolean -- a constant expected type, not
+      // something threaded through call sites. This is the ruling's one MANDATORY wire.
+      // `checkPromptAscription` never WARNS on an absent ascription (only the `let`-no-
+      // ascription site does that), so an unascribed `when prompt(…)` -- 15 of them in
+      // the corpus -- stays silent with or without this arm; what this arm buys is
+      // CONTRADICTION detection: `when prompt(…) as Score` would otherwise fall to the
+      // catch-all below and silently accept an ascription that can never be a legal condition.
+      case pv: PromptValue =>
+        checkAscriptionIsName(pv)
+        checkPromptAscription(pv, Some(Bool(At.empty)))
+      case _ => ()
+    // The condition narrows each branch: what it proves when it holds, and when it fails.
+    val (whenTrue, whenFalse) = conditionNarrowing(ws.condition)
+    withNarrowed(whenTrue) {
+      checkStatementScopes(
+        ws.thenStatements.toSeq.collect { case s: Statement => s },
+        lets,
+        parents,
+        elements
+      )
+    }
+    withNarrowed(whenFalse) {
+      checkStatementScopes(
+        ws.elseStatements.toSeq.collect { case s: Statement => s },
+        lets,
+        parents,
+        elements
+      )
+    }
+  end checkWhenScope
+
+  /** `require`: the condition and the `with` argument's type. */
+  private def checkRequireScope(
+    rs: RequireStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    // A28: type-check a structured BooleanExpression condition (with in-scope `let` locals);
+    // the LiteralString/InvariantRef forms are checked in validateStatement.
+    rs.condition match
+      case be: BooleanExpression => validateValue(be, parents, lets, elements)
+      case _                     => ()
+    // [1.13]: the `with` value is type-checked against what the invariant `requires`. Until
+    // now only its PRESENCE was checked (`checkRequireArgument`) plus a `prompt` ascription,
+    // so `require inv with someId` supplied an `Id(E)` where a `UUID` was wanted and nothing
+    // said so. Checked HERE rather than in `validateStatement` because `valueTypeExpr` needs
+    // the in-scope `let`s and `foreach` elements, which only this walk carries.
+    checkRequireArgumentType(rs, parents, lets, elements)
+    rs.argument.foreach(checkAscriptionIsName) // [1.26]: never reaches `validateValue`
+  end checkRequireScope
+
+  /** `match`: the subject, patterns and guards, then each case body and the default. */
+  private def checkMatchScope(
+    ms: MatchStatement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    validateMatch(
+      ms,
+      parents,
+      lets,
+      elements
+    ) // A29: subject/pattern/guard resolution + type-compat + exhaustiveness
+    ms.cases.foreach { mc =>
+      checkStatementScopes(
+        mc.statements.toSeq.collect { case s: Statement => s },
+        lets,
+        parents,
+        elements
+      )
+    }
+    checkStatementScopes(
+      ms.default.toSeq.collect { case s: Statement => s },
+      lets,
+      parents,
+      elements
+    )
+  end checkMatchScope
+
+  /** After a statement: what it proves non-empty for the rest of its list, and what it forgets.
+    * `lets` and `elements` are the scope AFTER the statement (a `let` already added).
+    */
+  private def updateNarrowingAfter(
+    stmt: Statement,
+    parents: Parents,
+    lets: Seq[LetStatement],
+    elements: Map[String, TypeExpression]
+  ): Unit =
+    // Empty-guard narrowing for the REST of this list (Reid, 2026-11-20): a `require` that
+    // holds, and a `when` whose branch cannot fall through, both prove what follows them.
+    stmt match
+      case rs: RequireStatement => narrowedNonEmpty ++= conditionNarrowing(rs.condition)._1
+      case ws: WhenStatement if ws.elseStatements.isEmpty && endsBlock(ws.thenStatements) =>
+        narrowedNonEmpty ++= conditionNarrowing(ws.condition)._2
+      case ls: LetStatement => // a `let` SHADOWS a narrowed path that begins with its name
+        narrowedNonEmpty = narrowedNonEmpty.filterNot(_.headOption.contains(ls.identifier.value))
+      case _ => ()
+    // ... and FORGET what this statement may have made empty again. A morph replaces the STATE,
+    // so it forgets every path that is not headed by an immutable local -- a `let`, a `foreach`
+    // element, or the enclosing clause's message binding or parameters, none of which a morph
+    // can change (riddl-models' subscription-management: an `on init` parameter guarded, then
+    // a morph, then the parameter used).
+    if containsMorph(stmt) then
+      val locals = immutableLocalNames(parents, lets, elements)
+      narrowedNonEmpty = narrowedNonEmpty.filter(_.headOption.exists(locals.contains))
+    else
+      assignedPaths(stmt).foreach { p =>
+        narrowedNonEmpty = narrowedNonEmpty.filterNot(_.startsWith(p))
+      }
+  end updateNarrowingAfter
 
   /** Classify all collected handlers by behavioral completeness. A handler is:
     *   - Executable: has at least one executable statement (tell, send, morph, set, become, error,
