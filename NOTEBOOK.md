@@ -11,24 +11,20 @@ durable facts are in `CLAUDE.md` plus its two companions, `docs/claude/language-
 and `docs/claude/build-and-api.md` (split 2026-09-11; reference moved, traps stayed; equally
 authoritative). Ask `git` for branch, tree and unpushed span — never trust a written answer.
 
-### Build state — verified 2026-11-20 by running
+### Build state — verified 2026-12-14
 
-- **2.8.0 is the latest release** (tag `2.8.0`; notes on GitHub). It adds recurrence, calendar
-  and cron schedules, `date + 1 month`, `on init` as creation, `on entry`, the [1.27] value
-  forms, `ask` with arguments, literal typing, empty-guard narrowing, and **FORMAT_REVISION
-  37**. Published to GitHub Packages; npm and the native/Homebrew artifacts come from the
-  release workflows, which `gh run list` will show.
-- **MiMa baseline is 2.8.0.** The 2.8.0 gate ran clean against 2.7.0 on all six modules.
-- **`../bin/riddlc` and ivy are `2.8.6-12-832a4388`** (2026-12-05), staged
-  together via `scripts/publish-and-stage.sh`. The local binary links `openssl@4`; that is
-  fine here.
-- **riddl 2.8.0 upgrade tasks are filed** (`upgrade-riddl-2.8.0.md`) in synapify,
-  riddl-generator, riddl-models and ossum.tech. riddl-idea-plugin, riddl-vscode and ossum.ai
-  still had their 2.6.0 task pending, so it got a "target 2.8.0 instead" addendum.
-  riddlsim and riddl-mcp-server have no checkout here.
-- **The corpus is GREEN**: census of 191 entry points on `2.8.0` shows 0 errors. One
-  `value-optional-for-required` advisory remains, at shopping-cart `Cart.riddl:892`
-  (BACKLOG [1.34]).
+- **2.9.0 is the latest release** (2026-12-08, tag `2.9.0`; notes on GitHub): the
+  `appending`/`removing` value forms, `value-element-for-collection`, projector writes only in a
+  correlation, **FORMAT_REVISION 40**. GitHub Packages, npm and the native/Homebrew artifacts
+  all published (release workflows green).
+- **MiMa baseline is 2.9.0.** Since then `CommonOptions` gained `commandTimeout`, shimmed and
+  filtered (see the 2026-12-14 entry); `utils/mimaReportBinaryIssues` is clean.
+- **`../bin/riddlc` and ivy are `2.8.6-12-832a4388`** (2026-12-05), i.e. pre-2.9.0 tag but the
+  same code. The local binary links `openssl@4`; that is fine here.
+- **riddl 2.9.0 upgrade tasks are filed** (`upgrade-riddl-2.9.0.md`) in the seven consumers
+  `bump-consumers/consumers.md` lists. riddlsim and riddl-mcp-server are no longer consumers
+  (they moved into synapify and riddl-generator).
+- **The corpus round-trips 190/190** with nothing pending.
 - **Toolchain**: sbt 2.0.12, sbt-ossuminc 3.2.0, Scala 3.9.0.
 
 ### In flight
@@ -76,6 +72,34 @@ Empty; the three riddl-models tasks of 2026-11-19 are in `task/done/` with Resul
 `probe-2026-09-06-adaptor/` is a leftover scratch directory, not a task.
 
 **Run `/ossuminc-skills:check-tasks` in the new session** — triage is the driver's call.
+
+## 2026-12-14 — two CI reds after 2.9.0: coverage, and a 10-second riddlc
+
+Both surfaced on the 2.9.0 pushes (runs 48132405592/48140490958 coverage, 48132405730 Native).
+
+- **Coverage: `checkStatementScopes` reached 3109 tree nodes**, past scoverage's 3000-node
+  instrumentation limit. scoverage WARNS and skips the method, and `passes`' `-Werror` turns the
+  warning into a failed build, so only the coverage job noticed. Refactored (Reid: "smaller
+  logical pieces knit together", same behaviour) into a driver plus one `check*Scope` helper per
+  statement family and `updateNarrowingAfter`. The order of operations per statement is
+  unchanged; passes/commands JVM suites green before anything else was touched.
+- **Native: reactive-bbq's validation aborted at "Future timed out after [10 seconds]".** Not a
+  suite setting: `ValidateCommand` itself awaited with a hard-coded `10.seconds` (Parse, Advise,
+  Flatten too; Dump 30, Find 60), so any user validating a large model on a slow machine hit it.
+  The include wait was ruled out first: `ParsingContext` waits 300s, and `--max-include-wait` is
+  parsed but read by NOTHING (a dead option, left alone). Reid chose a configurable timeout over
+  removing the limit, and a GLOBAL one: `CommonOptions.commandTimeout: Option[FiniteDuration]`,
+  `--timeout=<seconds>` / HOCON `timeout`; unset keeps each command's own limit.
+  `RiddlModelsRoundTripTest` passes `--timeout=120` — reactive-bbq is NOT exempted (Reid: its
+  passing is critical).
+- **Global options take an ATTACHED value** (`--timeout=120`, not `--timeout 120`):
+  `parseCommonOptions` splits off the global options with `takeWhile(_.startsWith("-"))`, so a
+  separate value token ends them and scopt says "Missing value". A negative test written in the
+  spaced form passed for that reason, not the one it named — fixed.
+- **MiMa**: the new trailing field needed the SendStatement treatment — a 24-argument `copy` and
+  companion `apply`, plus a `build.sbt` filter for the constructor `@JSExportTopLevel` forbids
+  overloading. Calibrated by breaking the filter: exactly one problem, the constructor. Removal
+  owed at 3.0 is in BACKLOG [5.10].
 
 ## 2026-11-30 — `appending` / `removing`; a bare element is no collection
 

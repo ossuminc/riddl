@@ -59,6 +59,7 @@ object CommonOptionsHelper:
   private inline val provide_tips = "provide-tips"
   private inline val check_figma_drift = "check-figma-drift"
   private inline val show_advisories = "show-advisories"
+  private inline val timeout = "timeout"
 
   lazy val commonOptionsParser: OParser[Unit, CommonOptions] = {
     val builder: OParserBuilder[CommonOptions] = OParser.builder[CommonOptions]
@@ -162,6 +163,16 @@ object CommonOptionsHelper:
         .optional()
         .action((v, c) => c.copy(maxIncludeWait = FiniteDuration(v, "seconds")))
         .text("Maximum time that parsing an include file will wait for it to complete"),
+      opt[Int](name = timeout)
+        .optional()
+        .validate(v =>
+          if v > 0 then success else failure("--timeout must be a positive number of seconds")
+        )
+        .action((v, c) => c.copy(commandTimeout = Some(FiniteDuration(v, "seconds"))))
+        .text(
+          "Seconds a command waits for its work before giving up (default: the command's own, " +
+            "10 for validate)"
+        ),
       opt[Boolean](warnings_are_fatal)
         .optional()
         .action((_, c) => c.copy(warningsAreFatal = true))
@@ -297,6 +308,10 @@ object CommonOptionsHelper:
     val showAdvisories =
       if obj.hasPath(show_advisories) then obj.getBoolean(show_advisories)
       else default.showAdvisories
+    val commandTimeout =
+      if obj.hasPath(timeout) then
+        Some(FiniteDuration(obj.getDuration(timeout).toMillis, TimeUnit.MILLISECONDS))
+      else default.commandTimeout
 
     CommonOptions(
       showTimes,
@@ -322,7 +337,8 @@ object CommonOptionsHelper:
       provideTips,
       showMessageIds,
       checkFigmaDrift,
-      showAdvisories
+      showAdvisories,
+      commandTimeout
     )
   end commonOptionsReader
 

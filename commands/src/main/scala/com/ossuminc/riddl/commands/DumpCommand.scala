@@ -123,9 +123,9 @@ class DumpCommand(using pc: PlatformContext) extends Command[DumpCommand.Options
       // TimeoutException and produced no output at all.
       if options.json then
         pc.withLogger(CallBackLogger((_, msg) => System.err.println(msg))) { _ =>
-          Await.result(future, 30.seconds)
+          Await.result(future, pc.options.timeoutOr(30.seconds))
         }
-      else Await.result(future, 30.seconds)
+      else Await.result(future, pc.options.timeoutOr(30.seconds))
     }
   }
 

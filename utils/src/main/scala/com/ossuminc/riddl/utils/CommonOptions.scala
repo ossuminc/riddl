@@ -85,6 +85,14 @@ import scala.scalajs.js.annotation.JSExportTopLevel
   *   and deliberately so — the check needs network access and a `FIGMA_TOKEN`, and an offline,
   *   unconfigured or air-gapped build must be unaffected by it. With the flag off, no request is
   *   ever made and no message is ever produced.
+  * @param showAdvisories
+  *   Show Advisory messages, which are gated by this switch alone (not by `showWarnings`).
+  * @param commandTimeout
+  *   How long a riddlc command waits for its work to finish before giving up. `None` (the default)
+  *   keeps each command's own limit -- 10 seconds for `validate`, `parse`, `advise` and `flatten`,
+  *   30 for `dump`, 60 for `find` -- so nothing changes unless it is set. A large model on a slow
+  *   machine can need more: reactive-bbq exceeded 10 seconds on a CI Native runner (2026-12-08).
+  *   Set with `--timeout=<seconds>` or HOCON `timeout = 2.minutes`.
   */
 @JSExportTopLevel("CommonOptions")
 case class CommonOptions(
@@ -111,11 +119,95 @@ case class CommonOptions(
   provideTips: Boolean = false,
   showMessageIds: Boolean = true,
   checkFigmaDrift: Boolean = false,
-  showAdvisories: Boolean = true
-)
+  showAdvisories: Boolean = true,
+  commandTimeout: Option[FiniteDuration] = None
+) {
+
+  /** The time a command waits for its work: `commandTimeout` when set, else the command's own. */
+  def timeoutOr(default: FiniteDuration): FiniteDuration = commandTimeout.getOrElse(default)
+
+  // The 2.9.0 shape, without `commandTimeout`, kept for binary compatibility within 2.x (MiMa
+  // against 2.9.0): a consumer compiled against the 24-argument `copy(...)` still links. Remove at
+  // 3.0 (BACKLOG [5.10]). As for `AST.SendStatement`, there is deliberately NO 24-argument
+  // secondary CONSTRUCTOR: `@JSExportTopLevel` exports every constructor and Scala.js cannot tell
+  // it from the primary; `build.sbt` filters exactly that one.
+  def copy(
+    showTimes: Boolean,
+    showIncludeTimes: Boolean,
+    verbose: Boolean,
+    dryRun: Boolean,
+    quiet: Boolean,
+    showWarnings: Boolean,
+    showMissingWarnings: Boolean,
+    showStyleWarnings: Boolean,
+    showUsageWarnings: Boolean,
+    showCompletenessWarnings: Boolean,
+    showTipMessages: Boolean,
+    showInfoMessages: Boolean,
+    debug: Boolean,
+    sortMessagesByLocation: Boolean,
+    groupMessagesByKind: Boolean,
+    noANSIMessages: Boolean,
+    maxParallelParsing: Int,
+    maxIncludeWait: FiniteDuration,
+    warningsAreFatal: Boolean,
+    autoGenerateBAST: Boolean,
+    provideTips: Boolean,
+    showMessageIds: Boolean,
+    checkFigmaDrift: Boolean,
+    showAdvisories: Boolean
+  ): CommonOptions =
+    CommonOptions(
+      showTimes, showIncludeTimes, verbose, dryRun, quiet, showWarnings,
+      showMissingWarnings, showStyleWarnings, showUsageWarnings, showCompletenessWarnings,
+      showTipMessages, showInfoMessages, debug, sortMessagesByLocation,
+      groupMessagesByKind, noANSIMessages, maxParallelParsing, maxIncludeWait,
+      warningsAreFatal, autoGenerateBAST, provideTips, showMessageIds, checkFigmaDrift,
+      showAdvisories,
+      commandTimeout
+    )
+}
 
 @JSExportTopLevel("CommonOptions$")
 object CommonOptions {
+
+  /** The 2.9.0 24-argument `apply`, kept for binary compatibility within 2.x. Remove at 3.0. */
+  def apply(
+    showTimes: Boolean,
+    showIncludeTimes: Boolean,
+    verbose: Boolean,
+    dryRun: Boolean,
+    quiet: Boolean,
+    showWarnings: Boolean,
+    showMissingWarnings: Boolean,
+    showStyleWarnings: Boolean,
+    showUsageWarnings: Boolean,
+    showCompletenessWarnings: Boolean,
+    showTipMessages: Boolean,
+    showInfoMessages: Boolean,
+    debug: Boolean,
+    sortMessagesByLocation: Boolean,
+    groupMessagesByKind: Boolean,
+    noANSIMessages: Boolean,
+    maxParallelParsing: Int,
+    maxIncludeWait: FiniteDuration,
+    warningsAreFatal: Boolean,
+    autoGenerateBAST: Boolean,
+    provideTips: Boolean,
+    showMessageIds: Boolean,
+    checkFigmaDrift: Boolean,
+    showAdvisories: Boolean
+  ): CommonOptions =
+    new CommonOptions(
+      showTimes, showIncludeTimes, verbose, dryRun, quiet, showWarnings,
+      showMissingWarnings, showStyleWarnings, showUsageWarnings, showCompletenessWarnings,
+      showTipMessages, showInfoMessages, debug, sortMessagesByLocation,
+      groupMessagesByKind, noANSIMessages, maxParallelParsing, maxIncludeWait,
+      warningsAreFatal, autoGenerateBAST, provideTips, showMessageIds, checkFigmaDrift,
+      showAdvisories,
+      None
+    )
+
   def empty: CommonOptions = CommonOptions()
   def default: CommonOptions = CommonOptions()
   def noANSIMessages: CommonOptions = CommonOptions(noANSIMessages = true)

@@ -77,6 +77,9 @@ is worse than no handle**, because it fails exactly when it is being relied on.
   (2026-11-19): the four-field `copy`/companion `apply` on `AST.SendStatement`, the matching
   shims on `JsonModel.SendStmtDto` and `JsonModel.OnClauseDto`, and the two `build.sbt` MiMa
   filters (`SendStatement.this`, `ValidationPass#MessageCarriage*`).
+  And `--timeout` (2026-12-14): the 24-argument `copy`/companion `apply` on
+  `utils.CommonOptions`, which predate `commandTimeout`, and the utils `build.sbt` filter
+  `CommonOptions.this`.
   And [2.20]/[2.21] (2026-11-20): `RuleId.EntityNoHandlersOrStates` and `RuleId.FsmSingleState`
   are NOT EMITTED but kept as cases, because deleting an enum case is a binary break; at 3.0
   delete both and add `entity-no-handlers-or-states` and `entity-fsm-single-state` to

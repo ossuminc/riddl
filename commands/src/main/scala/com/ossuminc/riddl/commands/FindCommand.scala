@@ -147,7 +147,7 @@ class FindCommand(using pc: PlatformContext)
       // does not validate -- which is exactly when it is needed.
       case Right(rpi) => Riddl.parseAndValidate(rpi, shouldFailOnError = false)
     }
-    Await.result(future, 60.seconds)
+    Await.result(future, pc.options.timeoutOr(60.seconds))
   }
 
   private def select(

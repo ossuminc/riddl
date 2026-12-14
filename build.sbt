@@ -154,6 +154,12 @@ lazy val utils_cp = CrossModule("utils", "riddl-utils", V.scala)(JVM, JS, Native
   .jvmConfigure(With.BuildInfo.withKeys("gitCommit" -> gitHeadCommit))
   .jvmConfigure(With.MiMa(V.previous, Seq("com.ossuminc.riddl.utils.RiddlBuildInfo")))
   .jvmSettings(
+    // `commandTimeout` (2026-12-14) added a trailing field to `CommonOptions`. Its 2.9.0 `apply` and
+    // `copy` are shimmed in CommonOptions.scala; the 24-argument CONSTRUCTOR cannot be, because
+    // Scala.js cannot disambiguate it from the primary on an `@JSExportTopLevel` class. Remove at 3.0.
+    mimaBinaryIssueFilters += ProblemFilters.exclude[com.typesafe.tools.mima.core.DirectMissingMethodProblem](
+      "com.ossuminc.riddl.utils.CommonOptions.this"
+    ),
     buildInfoPackage := "com.ossuminc.riddl.utils",
     buildInfoObject := "RiddlBuildInfo",
     coverageExcludedFiles := """<empty>;$anon;.*RiddlBuildInfo.scala""",

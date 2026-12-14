@@ -154,7 +154,7 @@ class ValidateCommand(using pc: PlatformContext)
                 else if failsThreshold(options.failOn, result.messages) then Left(result.messages)
                 else Right(result)
       }
-      Await.result(future, 10.seconds)
+      Await.result(future, pc.options.timeoutOr(10.seconds))
     }
   }
 
@@ -285,7 +285,7 @@ class ValidateCommand(using pc: PlatformContext)
         case Left(messages) => Left(messages)
         case Right(rpi)     => Riddl.parseAndValidate(rpi, shouldFailOnError = false)
       },
-      10.seconds
+      pc.options.timeoutOr(10.seconds)
     )
   }
 

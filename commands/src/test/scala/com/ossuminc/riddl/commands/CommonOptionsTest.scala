@@ -150,10 +150,54 @@ class CommonOptionsTest extends AbstractTestingBasis {
           opts.noANSIMessages must be(true)
           opts.maxParallelParsing must be(12)
           opts.maxIncludeWait must be(1.minute)
+          opts.commandTimeout must be(Some(2.minutes))
           opts.warningsAreFatal must be(true)
         case Left(messages) =>
           fail(messages.format)
       }
+    }
+
+    "parse --timeout into the command timeout, and default to each command's own" in {
+      CommonOptions().commandTimeout must be(None)
+      CommonOptions().timeoutOr(10.seconds) must be(10.seconds)
+      val (comm, _) =
+        CommonOptionsHelper.parseCommonOptions(Array("--timeout=90", "validate", "f.riddl"))
+      comm match {
+        case Some(options) =>
+          options.commandTimeout must be(Some(90.seconds))
+          options.timeoutOr(10.seconds) must be(90.seconds)
+        case None => fail("Failed to parse --timeout")
+      }
+    }
+
+    "reject a --timeout that is not positive" in {
+      val (comm, _) =
+        CommonOptionsHelper.parseCommonOptions(Array("--timeout=0", "validate", "f.riddl"))
+      comm must be(None)
+    }
+
+    "keep the 2.9.0 apply and copy shapes, which leave the timeout unset or as it was" in {
+      val d = CommonOptions()
+      val old = CommonOptions(
+        d.showTimes, d.showIncludeTimes, d.verbose, d.dryRun, d.quiet, d.showWarnings,
+        d.showMissingWarnings, d.showStyleWarnings, d.showUsageWarnings,
+        d.showCompletenessWarnings, d.showTipMessages, d.showInfoMessages, d.debug,
+        d.sortMessagesByLocation, d.groupMessagesByKind, d.noANSIMessages, d.maxParallelParsing,
+        d.maxIncludeWait, d.warningsAreFatal, d.autoGenerateBAST, d.provideTips,
+        d.showMessageIds, d.checkFigmaDrift, d.showAdvisories
+      )
+      old must be(d)
+      val timed = d.copy(commandTimeout = Some(5.seconds))
+      val copied = timed.copy(
+        true, d.showIncludeTimes, d.verbose, d.dryRun, d.quiet, d.showWarnings,
+        d.showMissingWarnings, d.showStyleWarnings, d.showUsageWarnings,
+        d.showCompletenessWarnings, d.showTipMessages, d.showInfoMessages, d.debug,
+        d.sortMessagesByLocation, d.groupMessagesByKind, d.noANSIMessages, d.maxParallelParsing,
+        d.maxIncludeWait, d.warningsAreFatal, d.autoGenerateBAST, d.provideTips,
+        d.showMessageIds, d.checkFigmaDrift, d.showAdvisories
+      )
+      copied.showTimes must be(true)
+      copied.commandTimeout must be(Some(5.seconds))
     }
 
     "parse less frequently used options" in {

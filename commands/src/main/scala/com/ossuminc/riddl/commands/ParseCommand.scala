@@ -37,7 +37,7 @@ class ParseCommand(using pc: PlatformContext) extends InputFileCommand(ParseComm
             .parseInputWithMessages(rpi)
             .map { case (_, parseMessages) => PassesResult(additionalMessages = parseMessages) }
       }
-      Await.result(future, 10.seconds)
+      Await.result(future, pc.options.timeoutOr(10.seconds))
     }
   }
 

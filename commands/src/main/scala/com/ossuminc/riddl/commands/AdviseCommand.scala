@@ -43,7 +43,7 @@ class AdviseCommand(using pc: PlatformContext) extends InputFileCommand("advise"
           case Right(rpi) =>
             Riddl.parseAndValidate(rpi)
         }
-        Await.result(future, 10.seconds)
+        Await.result(future, pc.options.timeoutOr(10.seconds))
       }
     }
   }

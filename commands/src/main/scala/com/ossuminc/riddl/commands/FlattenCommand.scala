@@ -67,7 +67,7 @@ class FlattenCommand(using pc: PlatformContext)
               Right(Pass.runThesePasses(input, passes))
           end match
       }
-      Await.result(future, 10.seconds)
+      Await.result(future, pc.options.timeoutOr(10.seconds))
     }
   }
 

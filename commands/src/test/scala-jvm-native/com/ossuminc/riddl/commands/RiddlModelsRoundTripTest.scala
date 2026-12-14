@@ -72,7 +72,11 @@ class RiddlModelsRoundTripTest extends AnyWordSpec with Matchers with BeforeAndA
 
   override def afterAll(): Unit = super.afterAll()
 
+  // `--timeout`: riddlc's own limit is 10 seconds per command, and reactive-bbq -- the corpus's
+  // largest model -- exceeded it on a CI Native runner (2026-11-23, 2026-12-08) while passing
+  // locally. The model must still be validated, not exempted; this only gives a slow runner room.
   private val commonArgs = Array(
+    "--timeout=120",
     "--quiet",
     "--show-missing-warnings=false",
     "--show-style-warnings=false",
