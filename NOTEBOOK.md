@@ -68,8 +68,11 @@ failures). **The census sees only `error` and `info` severities**; advisories sh
 
 ### task/
 
-Empty; the three riddl-models tasks of 2026-11-19 are in `task/done/` with Results.
-`probe-2026-09-06-adaptor/` is a leftover scratch directory, not a task.
+One UNTRIAGED: `2026-12-14-tokens-for-unreserved-value-keywords.md`
+(synapify, Low) — `parseToTokens` classes `appending`, `removing`,
+`count`, `each`, `yielding` and `all` as `Identifier` where the grammar
+reads them as value-form heads. Arrived after this session's work; not
+started. `probe-2026-09-06-adaptor/` is scratch, not a task.
 
 **Run `/ossuminc-skills:check-tasks` in the new session** — triage is the driver's call.
 
@@ -100,6 +103,20 @@ Both surfaced on the 2.9.0 pushes (runs 48132405592/48140490958 coverage, 481324
   companion `apply`, plus a `build.sbt` filter for the constructor `@JSExportTopLevel` forbids
   overloading. Calibrated by breaking the filter: exactly one problem, the constructor. Removal
   owed at 3.0 is in BACKLOG [5.10].
+- **Result**: `667c7ee4b` + `0d0ca8c27`, pushed. Coverage 49348822893
+  and Scala Build 49348822734 both GREEN, all 11 build jobs including
+  Native-commands (reactive-bbq).
+- **A wrong turn of mine**: proposing placement, I told Reid a
+  CommonOptions field would break MiMa but a per-command Options field
+  would not. Both are public case classes and both need the shims;
+  corrected before he chose. Check the compat cost of EVERY option
+  before ranking them on it.
+- **Consumers**: seven `upgrade-riddl-2.9.0.md` tasks written. They
+  supersede older open upgrade tasks in idea-plugin, vscode, ossum.ai
+  and ossum.tech; riddl-models must regenerate `.bast` for
+  FORMAT_REVISION 40. `bump-consumers/consumers.md` dropped riddlsim,
+  riddl-mcp-server and the retired riddl-examples (ossuminc `b90e96c`,
+  pushed by Reid).
 
 ## 2026-11-30 — `appending` / `removing`; a bare element is no collection
 

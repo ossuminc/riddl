@@ -2396,6 +2396,16 @@ working; `FooBarFixturesTest` pins that.
   ABSENCE — `must not include "logback" / "LGPL" / "ScalaTest"` — so a regression
   fails the build instead of quietly re-adding an obligation. The URL it prints
   is compiled into riddlc and cannot be silently redirected.
+- **riddlc's GLOBAL options must carry an ATTACHED value**
+  (`--timeout=120`, never `--timeout 120`).
+  `CommonOptionsHelper.parseCommonOptions` splits them off with
+  `takeWhile(_.startsWith("-"))`, so a separate value token ends the
+  global options and scopt reports "Missing value" — and a negative
+  test in the spaced form passes for that reason, not the one it
+  names. `--timeout=<seconds>` (`CommonOptions.commandTimeout`)
+  overrides each command's own await limit (validate, parse, advise,
+  flatten 10s; dump 30s; find 60s). `--max-include-wait` is parsed
+  but read by NOTHING.
 - **Run sbt as `sbt --server …` when you need to read its output.** The sbt 2 CLI
   is the `sbtn` native thin client talking to a DETACHED server, so piped stdout
   comes back **empty** and the build looks hung. `--server` runs in the
