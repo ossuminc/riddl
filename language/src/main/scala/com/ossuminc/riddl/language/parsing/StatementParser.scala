@@ -692,9 +692,9 @@ private[parsing] trait StatementParser {
     */
   private def ascriptionStop[u: P]: P[Unit] = {
     P(
-      statementStart | anyReadability | (!typeExpressionStart ~ Keywords.anyKeyword) |
-        // 2026-11-21: the collection map's `yielding` follows its filter, which may end in `empty`
-        ("yielding" ~~ &(Keywords.isNotKeywordChar))
+      // `yielding` (the collection map's, which may follow a filter ending in `empty`) is in
+      // `anyKeyword` since 2026-12-16, so it needs no arm of its own.
+      statementStart | anyReadability | (!typeExpressionStart ~ Keywords.anyKeyword)
     )
   }
 

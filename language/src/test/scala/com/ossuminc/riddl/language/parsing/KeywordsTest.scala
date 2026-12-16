@@ -51,7 +51,10 @@ class KeywordsTest extends AbstractTestingBasis {
       // 183 as of 2026-11-20: `cron`, `entry`, `every` and `starting`, the 2.8.0 recurrence and
       // state-entry words (ossum.tech's task). Listed for tokenization like `sum` and
       // `otherwise`; none is a definitionKeyword, so all four stay legal identifiers.
-      Keyword.allKeywords.size must be(183)
+      // 187 as of 2026-12-16: `appending`, `removing`, `each` and `yielding`, the collection
+      // value-form words (synapify's task), listed for tokenization like `every`. None is a
+      // definitionKeyword; all four stay legal identifiers.
+      Keyword.allKeywords.size must be(187)
     }
   }
 

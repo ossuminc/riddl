@@ -114,6 +114,53 @@ abstract class TokenParserTest(using pc: PlatformContext) extends AbstractParsin
         withClue(list.mkString(", ")) { list must not contain "Punctuation(!)" }
   }
 
+  /** synapify's task of 2026-12-14: the words that lead or continue the collection value forms
+    * tokenized as `Identifier`. The tokenizer is LEXICAL — a word is a `Keyword` exactly when it
+    * is in `Keywords.anyKeyword`, wherever it appears — so these now read as keywords everywhere,
+    * including a field that happens to be named `removing`, the precedent `every`, `starting` and
+    * `entry` set. None of them is reserved: parsing still accepts each as a name.
+    */
+  "tokenize the collection value-form words as keywords" in { (td: TestData) =>
+    val rpi = RiddlParserInput(
+      """set field B.C.ns to appending add.n to B.C.ns
+        |set field B.C.ns to removing drop.n from B.C.ns
+        |let k = count of B.C.ns
+        |let a = all of B.C.ns
+        |let m = each of B.C.ns as e yielding e
+        |""".stripMargin,
+      td
+    )
+    TopLevelParser.mapTextAndToken[String](rpi) { (slice, token) =>
+      token.getClass.getSimpleName.replace("$", "") + "(" + slice.mkString + ")"
+    } match
+      case Left(messages) => fail(messages.format)
+      case Right(list) =>
+        withClue(list.mkString(", ")) {
+          for w <- Seq("appending", "removing", "count", "all", "each", "yielding") do
+            list must contain(s"Keyword($w)")
+        }
+  }
+
+  /** The other half of the precedent: tokenizing a word as a keyword does NOT reserve it. A model
+    * may still name fields `appending`, `removing`, `each` and `yielding`.
+    */
+  "still parse the collection value-form words as field names" in { (td: TestData) =>
+    val rpi = RiddlParserInput(
+      """domain D is {
+        |  type R is { appending: String, removing: String, each: Integer, yielding: Boolean }
+        |}
+        |""".stripMargin,
+      td
+    )
+    TopLevelParser.parseInput(rpi) match
+      case Left(messages) => fail(messages.format)
+      case Right(root) =>
+        val fields = root.domains.head.types.head.typEx match
+          case agg: Aggregation => agg.fields.map(_.id.value)
+          case other            => fail(s"expected an aggregation, got ${other.format}")
+        fields must be(Seq("appending", "removing", "each", "yielding"))
+  }
+
   "handle mapping text with tokens" in { (td: TestData) =>
     val data =
       """

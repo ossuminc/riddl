@@ -493,6 +493,7 @@ object Keywords {
           Keyword.all,
           Keyword.any,
           Keyword.append,
+          Keyword.appending,
           Keyword.attachment,
           Keyword.author,
           Keyword.become,
@@ -520,6 +521,7 @@ object Keywords {
           Keyword.presents,
           Keyword.do_,
           Keyword.domain,
+          Keyword.each,
           Keyword.else_,
           Keyword.email,
           Keyword.end_,
@@ -599,6 +601,7 @@ object Keywords {
           Keyword.reference,
           Keyword.relationship,
           Keyword.remove,
+          Keyword.removing,
           Keyword.replica,
           Keyword.ask,
           Keyword.replies,
@@ -652,6 +655,7 @@ object Keywords {
           Keyword.with_,
           Keyword.yields,
           Keyword.yield_,
+          Keyword.yielding,
           Keyword.brief,
           Keyword.default_,
           Keyword.description,
@@ -683,6 +687,7 @@ object Keyword {
   final val all = "all"
   final val any = "any"
   final val append = "append"
+  final val appending = "appending" // 2.9.0 value form (not reserved)
   final val attachment = "attachment"
   final val author = "author"
   final val become = "become"
@@ -713,6 +718,7 @@ object Keyword {
   final val presents = "presents"
   final val do_ = "do"
   final val domain = "domain"
+  final val each = "each" // `each of … yielding` (not reserved)
   final val else_ = "else"
   final val email = "email"
   final val end_ = "end"
@@ -800,6 +806,7 @@ object Keyword {
   final val reference = "reference"
   final val relationship = "relationship"
   final val remove = "remove"
+  final val removing = "removing" // 2.9.0 value form (not reserved)
   final val replica = "replica"
   final val ask = "ask"
   final val replies = "replies"
@@ -859,6 +866,7 @@ object Keyword {
   final val with_ = "with"
   final val yields = "yields"
   final val yield_ = "yield"
+  final val yielding = "yielding" // `each of … yielding` (not reserved)
 
   def allKeywords: Seq[String] = Seq(
     acquires,
@@ -873,6 +881,7 @@ object Keyword {
     all,
     any,
     append,
+    appending,
     attachment,
     correlation,
     times,
@@ -905,6 +914,7 @@ object Keyword {
     presents,
     do_,
     domain,
+    each,
     else_,
     email,
     end_,
@@ -990,6 +1000,7 @@ object Keyword {
     reference,
     relationship,
     remove,
+    removing,
     replica,
     ask,
     replies,
@@ -1041,6 +1052,7 @@ object Keyword {
     with_,
     yields,
     yield_,
+    yielding,
     initiate,
     system,
     terminate
