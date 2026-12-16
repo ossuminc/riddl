@@ -68,13 +68,29 @@ failures). **The census sees only `error` and `info` severities**; advisories sh
 
 ### task/
 
-One UNTRIAGED: `2026-12-14-tokens-for-unreserved-value-keywords.md`
-(synapify, Low) — `parseToTokens` classes `appending`, `removing`,
-`count`, `each`, `yielding` and `all` as `Identifier` where the grammar
-reads them as value-form heads. Arrived after this session's work; not
-started. `probe-2026-09-06-adaptor/` is scratch, not a task.
+Empty. synapify's token task is in `task/done/` with Results.
+`probe-2026-09-06-adaptor/` is scratch, not a task.
 
 **Run `/ossuminc-skills:check-tasks` in the new session** — triage is the driver's call.
+
+## 2026-12-16 — value-form words tokenize as keywords; a `find` gap
+
+- **synapify's task**: `appending`, `removing`, `each`, `yielding` were
+  `Identifier` in `parseToTokens`. The tokenizer is LEXICAL (a word is a
+  Keyword iff it is in `anyKeyword`), so Reid chose the `every`/`entry`
+  precedent over a grammar-aware tokenizer: the four joined the vals,
+  `allKeywords`, `anyKeyword` and EBNF `reserved_word`, and stay legal
+  names. A field named `removing` therefore tokenizes as Keyword — the
+  accepted cost. `yielding`'s own arm in `ascriptionStop` became redundant.
+- **The task's `count`/`all` claim was false**: both were already keywords.
+  Its two example lines used neither, so the table was not measured.
+- **A failing corpus test that was not mine**: the first full run stopped at
+  `FindTypeVocabularyTest` — 2.9.0 never added `appending-value` and
+  `removing-value` to `FindPredicates.knownKinds`, and riddl-models only
+  started using `appending` after its 2.9.0 upgrade. The `;` chain then
+  aborted, so only 5 of 19 summaries existed: count them before calling a
+  run green. **A new `Value` kind also owes `knownKinds` an entry.**
+- `c57cb2b47` (knownKinds), `3df8274c7` (tokens); 19/19 suites green.
 
 ## 2026-12-14 — two CI reds after 2.9.0: coverage, and a 10-second riddlc
 
